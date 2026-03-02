@@ -1,0 +1,56 @@
+# Glance Stack for Docker Swarm
+#
+# Volumes use GlusterFS bind-mounts (SQLite-safe, HA across all 3 nodes).
+# Variables are loaded from stacks/glance/vars.yml by deploy-stack.yml.
+# Secrets (glance_beszel_token) must be passed as extra vars.
+
+version: "3.8"
+
+services:
+  glance:
+    image: {{ glance_image | default('glanceapp/glance:latest') }}
+    dns:
+      - {{ glance_dns | default('1.1.1.1') }}
+    ports:
+      - "{{ glance_port | default(8080) }}:8080"
+    environment:
+      - TZ={{ glance_tz | default('UTC') }}
+      - BESZEL_URL={{ glance_beszel_url }}
+      - "BESZEL_TOKEN={{ glance_beszel_token }}"
+    volumes:
+      - glance-config:/app/config
+      - glance-assets:/app/assets
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == worker
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+networks:
+  default:
+    external: true
+    name: {{ swarm_overlay_network_name | default('swarm-overlay') }}
+
+volumes:
+  glance-config:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "{{ glusterfs_mount_point }}/docker-data/glance/config"
+
+  glance-assets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "{{ glusterfs_mount_point }}/docker-data/glance/assets"

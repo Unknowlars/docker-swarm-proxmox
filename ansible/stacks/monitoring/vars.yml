@@ -1,0 +1,52 @@
+---
+# Monitoring stack variables
+# Secrets (loki_s3_access_key_id, loki_s3_secret_access_key, grafana_admin_password)
+# must be passed as extra vars — never committed here.
+#
+# Usage:
+#   LOKI_S3_ACCESS_KEY_ID=xx \
+#   LOKI_S3_SECRET_ACCESS_KEY=yy \
+#   GRAFANA_ADMIN_PASSWORD=zz \
+#   make deploy-stack STACK=monitoring
+
+# ── Garage S3 (TrueNAS) ────────────────────────────────────────────────────────
+loki_s3_host: "192.168.0.238"
+loki_s3_port: "30188"
+loki_s3_endpoint: "{{ loki_s3_host }}:{{ loki_s3_port }}"
+loki_s3_region: "garage"
+loki_s3_bucket_chunks: "loki-data"
+loki_s3_bucket_ruler: "loki-ruler"
+
+# ── Loki ───────────────────────────────────────────────────────────────────────
+loki_image: "grafana/loki:3.4.2"
+loki_tenant_id: "swarm"
+loki_retention_hours: 720   # 30 days
+loki_replication_factor: 3
+loki_ingestion_rate_mb: 16
+loki_ingestion_burst_mb: 32
+
+# ── Grafana ───────────────────────────────────────────────────────────────────
+grafana_image: "grafana/grafana:12.4.0"
+grafana_port: 3000
+
+# ── Prometheus ────────────────────────────────────────────────────────────────
+prometheus_image: "prom/prometheus:v3.10.0"
+
+# ── Alertmanager ──────────────────────────────────────────────────────────────
+alertmanager_image: "prom/alertmanager:v0.31.1"
+alertmanager_port: 9093
+
+# ── GlusterFS data subdirs ────────────────────────────────────────────────────
+# Grafana runs as uid 472, Prometheus/Alertmanager as uid 65534
+data_dirs:
+  - path: grafana
+  - path: grafana-data
+    owner: "472"
+    group: "472"
+  - path: rules
+  - path: alertmanager
+    owner: "65534"
+    group: "65534"
+  - path: prometheus
+    owner: "65534"
+    group: "65534"

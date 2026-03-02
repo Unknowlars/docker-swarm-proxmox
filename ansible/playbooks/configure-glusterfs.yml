@@ -1,0 +1,303 @@
+---
+# configure-glusterfs.yml
+#
+# Sets up a GlusterFS replica-3 cluster across all swarm nodes.
+#
+# Disk strategy:
+#   Each VM has a dedicated second disk (scsi1) provisioned by Terraform.
+#   This playbook detects it, partitions it, formats it as XFS, and mounts
+#   it at glusterfs_brick_parent before creating the brick subdir.
+#   Using a dedicated disk (not the OS partition) avoids storage contention
+#   and lets Proxmox back up OS and data independently.
+#
+# Brick layout on each node:
+#   /dev/sdb          → dedicated disk (from Terraform scsi1)
+#   /dev/sdb1         → single partition
+#   /gluster/brick    → XFS-formatted mount of /dev/sdb1  (glusterfs_brick_parent)
+#   /gluster/brick/vol → actual GlusterFS brick dir        (glusterfs_brick_dir)
+#
+# The distinction between brick_parent (the mount) and brick_dir (the subdir)
+# is required by GlusterFS best practice — bricks must live inside the mount,
+# not directly at the mount point itself.
+
+- name: Prepare GlusterFS brick disks and install server on all nodes
+  hosts: manager:workers
+  become: true
+  gather_facts: true
+
+  tasks:
+
+    - name: Populate /etc/hosts with swarm node entries
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: "\\s{{ item.name }}$"
+        line: "{{ item.ip }}  {{ item.name }}"
+        state: present
+      loop:
+        - { ip: "{{ hostvars['swarm-mgr-1']['ansible_host'] }}", name: "swarm-mgr-1" }
+        - { ip: "{{ hostvars['swarm-wrk-1']['ansible_host'] }}", name: "swarm-wrk-1" }
+        - { ip: "{{ hostvars['swarm-wrk-2']['ansible_host'] }}", name: "swarm-wrk-2" }
+
+    - name: Install GlusterFS server and XFS tools
+      ansible.builtin.package:
+        name:
+          - glusterfs-server
+          - xfsprogs
+          - parted
+        state: present
+
+    - name: Enable and start glusterd
+      ansible.builtin.systemd:
+        name: glusterd
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    # ── Dedicated brick disk setup ─────────────────────────────────────────────
+
+    - name: Find the dedicated brick disk (second SCSI disk, not the OS disk)
+      ansible.builtin.shell:
+        cmd: |
+          # List all block devices that are disks and not partitions/loops.
+          # The OS disk is the one that has mounted partitions on it.
+          # The brick disk is the unpartitioned one.
+          OS_DISK=$(lsblk -no PKNAME $(findmnt -n -o SOURCE /) 2>/dev/null | head -1)
+          for dev in $(lsblk -dno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+            if [ "$dev" != "$OS_DISK" ]; then
+              echo "/dev/$dev"
+              break
+            fi
+          done
+      register: brick_disk_detect
+      changed_when: false
+
+    - name: Fail if no dedicated brick disk found
+      ansible.builtin.fail:
+        msg: >
+          Could not detect a second disk for the GlusterFS brick on {{ inventory_hostname }}.
+          Ensure the Terraform scsi1 disk was created and the VM was fully reprovisioned.
+      when: brick_disk_detect.stdout | trim == ""
+
+    - name: Set brick disk fact
+      ansible.builtin.set_fact:
+        glusterfs_brick_disk: "{{ brick_disk_detect.stdout | trim }}"
+
+    - name: Check if brick disk is already partitioned
+      ansible.builtin.command:
+        cmd: "lsblk -no PARTTYPE {{ glusterfs_brick_disk }}"
+      register: brick_disk_partitions
+      changed_when: false
+
+    - name: Create GPT partition table on brick disk
+      ansible.builtin.command:
+        cmd: "parted -s {{ glusterfs_brick_disk }} mklabel gpt"
+      when: brick_disk_partitions.stdout | trim == ""
+
+    - name: Create single partition spanning the full disk
+      ansible.builtin.command:
+        cmd: "parted -s {{ glusterfs_brick_disk }} mkpart primary xfs 0% 100%"
+      when: brick_disk_partitions.stdout | trim == ""
+
+    - name: Set brick partition fact
+      ansible.builtin.set_fact:
+        glusterfs_brick_partition: "{{ glusterfs_brick_disk }}1"
+
+    - name: Wait for partition device to appear
+      ansible.builtin.wait_for:
+        path: "{{ glusterfs_brick_partition }}"
+        timeout: 30
+
+    - name: Check if partition is already formatted as XFS
+      ansible.builtin.command:
+        cmd: "blkid -s TYPE -o value {{ glusterfs_brick_partition }}"
+      register: partition_fstype
+      changed_when: false
+      failed_when: false
+
+    - name: Format brick partition as XFS
+      ansible.builtin.command:
+        cmd: "mkfs.xfs -f {{ glusterfs_brick_partition }}"
+      when: partition_fstype.stdout | trim != "xfs"
+
+    - name: Ensure brick parent mount point exists
+      ansible.builtin.file:
+        path: "{{ glusterfs_brick_parent }}"
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Get UUID of brick partition
+      ansible.builtin.command:
+        cmd: "blkid -s UUID -o value {{ glusterfs_brick_partition }}"
+      register: brick_uuid
+      changed_when: false
+
+    - name: Persist brick disk mount in fstab (by UUID for stability)
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^UUID={{ brick_uuid.stdout | trim }}\\s"
+        line: "UUID={{ brick_uuid.stdout | trim }}  {{ glusterfs_brick_parent }}  xfs  defaults,_netdev,noatime  0 2"
+        state: present
+      register: brick_fstab
+
+    - name: Check if brick parent is already mounted
+      ansible.builtin.command:
+        cmd: "mountpoint -q {{ glusterfs_brick_parent }}"
+      register: brick_mount_check
+      changed_when: false
+      failed_when: false
+
+    - name: Mount brick parent
+      ansible.builtin.command:
+        cmd: "mount {{ glusterfs_brick_parent }}"
+      when: brick_mount_check.rc != 0
+
+    - name: Remount if fstab options changed
+      ansible.builtin.command:
+        cmd: "mount -o remount {{ glusterfs_brick_parent }}"
+      when:
+        - brick_mount_check.rc == 0
+        - brick_fstab.changed
+
+    - name: Ensure brick subdirectory exists (must NOT be the mount root itself)
+      ansible.builtin.file:
+        path: "{{ glusterfs_brick_dir }}"
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Ensure GlusterFS FUSE mount point exists
+      ansible.builtin.file:
+        path: "{{ glusterfs_mount_point }}"
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+
+# ── Peer probing & volume creation — run only on the manager ──────────────────
+
+- name: Form GlusterFS cluster and create volume (manager only)
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Probe swarm-wrk-1 into the pool
+      ansible.builtin.command:
+        cmd: gluster peer probe swarm-wrk-1
+      register: probe_wrk1
+      changed_when: "'already in peer list' not in probe_wrk1.stdout"
+      retries: 5
+      delay: 5
+      until: probe_wrk1.rc == 0
+
+    - name: Probe swarm-wrk-2 into the pool
+      ansible.builtin.command:
+        cmd: gluster peer probe swarm-wrk-2
+      register: probe_wrk2
+      changed_when: "'already in peer list' not in probe_wrk2.stdout"
+      retries: 5
+      delay: 5
+      until: probe_wrk2.rc == 0
+
+    - name: Wait for peers to be connected
+      ansible.builtin.command:
+        cmd: gluster peer status
+      register: peer_status
+      until: peer_status.stdout | regex_findall('Peer in Cluster') | length >= 2
+      retries: 10
+      delay: 5
+      changed_when: false
+
+    - name: Check if volume already exists
+      ansible.builtin.command:
+        cmd: "gluster volume info {{ glusterfs_volume_name }}"
+      register: volume_info
+      failed_when: false
+      changed_when: false
+
+    - name: Create replica-3 volume
+      ansible.builtin.command:
+        cmd: >
+          gluster volume create {{ glusterfs_volume_name }} replica 3
+          swarm-mgr-1:{{ glusterfs_brick_dir }}
+          swarm-wrk-1:{{ glusterfs_brick_dir }}
+          swarm-wrk-2:{{ glusterfs_brick_dir }}
+          force
+      when: "'does not exist' in (volume_info.stderr | default(''))"
+
+    - name: Start the volume
+      ansible.builtin.command:
+        cmd: "gluster volume start {{ glusterfs_volume_name }}"
+      register: volume_start
+      changed_when: "'already started' not in volume_start.stderr"
+      failed_when:
+        - volume_start.rc != 0
+        - "'already started' not in volume_start.stderr"
+
+    - name: Enable client-side quorum (auto for replica-3)
+      ansible.builtin.command:
+        cmd: "gluster volume set {{ glusterfs_volume_name }} cluster.quorum-type auto"
+      changed_when: false
+
+    - name: Show volume status
+      ansible.builtin.command:
+        cmd: "gluster volume status {{ glusterfs_volume_name }}"
+      changed_when: false
+      register: vol_status
+
+    - name: Debug volume status
+      ansible.builtin.debug:
+        var: vol_status.stdout_lines
+
+# ── Mount volume on every node ────────────────────────────────────────────────
+
+- name: Mount GlusterFS volume on all nodes
+  hosts: manager:workers
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Persist GlusterFS FUSE mount in fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^localhost:/{{ glusterfs_volume_name }}\\s"
+        line: >-
+          localhost:/{{ glusterfs_volume_name }}
+          {{ glusterfs_mount_point }}
+          glusterfs
+          defaults,_netdev,backup-volfile-servers=swarm-wrk-1:swarm-wrk-2
+          0 0
+        state: present
+      register: gluster_fstab
+
+    - name: Check if FUSE volume is already mounted
+      ansible.builtin.command:
+        cmd: "mountpoint -q {{ glusterfs_mount_point }}"
+      register: gluster_mount_check
+      changed_when: false
+      failed_when: false
+
+    - name: Mount GlusterFS FUSE volume
+      ansible.builtin.command:
+        cmd: "mount {{ glusterfs_mount_point }}"
+      when: gluster_mount_check.rc != 0
+
+    - name: Remount if fstab options changed
+      ansible.builtin.command:
+        cmd: "mount -o remount {{ glusterfs_mount_point }}"
+      when:
+        - gluster_mount_check.rc == 0
+        - gluster_fstab.changed
+
+    - name: Ensure base docker-data directory exists on GlusterFS
+      ansible.builtin.file:
+        path: "{{ glusterfs_mount_point }}/docker-data"
+        state: directory
+        mode: "0775"
+        owner: root
+        group: root

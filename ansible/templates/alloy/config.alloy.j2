@@ -1,0 +1,499 @@
+// Grafana Alloy — config for {{ inventory_hostname }}
+// Rendered by Ansible configure-alloy.yml
+//
+// Pipelines on ALL nodes:
+//   Linux host metrics       → prometheus.remote_write → Prometheus on swarm
+//   Docker container metrics → prometheus.remote_write → Prometheus on swarm
+//   Docker container logs    → loki.write              → Loki gateway on swarm
+//   Systemd journal logs     → loki.write              → Loki gateway on swarm
+//   /var/log files           → loki.write              → Loki gateway on swarm
+//
+// Pipelines on MANAGER only:
+//   Docker daemon metrics    → prometheus.remote_write → Prometheus on swarm
+//   Swarm global tasks SD    → prometheus.remote_write → Prometheus on swarm
+//   Swarm replicated tasks SD → prometheus.remote_write → Prometheus on swarm
+//
+// Alloy UI available at http://{{ ansible_host }}:12345
+//
+// IMPORTANT — Swarm SD scraping requires services to PUBLISH their metrics port:
+//
+//   Alloy runs as a host systemd service, NOT inside the overlay network.
+//   Overlay IPs (10.0.x.x) are unreachable from the host. The Swarm SD
+//   pipelines below use the node's host IP (__meta_dockerswarm_node_address)
+//   and the service's PUBLISHED port. Services that do not publish their
+//   metrics port will not be scraped.
+//
+//   Add to any service you want scraped:
+//     deploy:
+//       labels:
+//         prometheus_port: "9090"    # must match a published port
+//         prometheus_path: "/metrics" # optional
+//     ports:
+//       - target: 9090
+//         published: 9090
+//         protocol: tcp
+//         mode: ingress
+
+// ── Destinations ─────────────────────────────────────────────────────────────
+
+prometheus.remote_write "swarm" {
+  endpoint {
+    url = "http://{{ swarm_prometheus_host }}:{{ swarm_prometheus_port }}/api/v1/write"
+  }
+}
+
+loki.write "swarm" {
+  endpoint {
+    url       = "http://{{ swarm_loki_host }}:{{ swarm_loki_gateway_port }}/loki/api/v1/push"
+    tenant_id = "{{ loki_tenant_id }}"
+  }
+}
+
+// ── Linux host metrics ────────────────────────────────────────────────────────
+// Named "integrations_node_exporter" so Grafana's Node Exporter Full dashboard
+// (ID 1860) works out of the box — it expects job="integrations/node_exporter".
+
+prometheus.exporter.unix "integrations_node_exporter" {
+  disable_collectors = ["ipvs", "btrfs", "infiniband", "xfs", "zfs"]
+  enable_collectors  = ["meminfo"]
+
+  filesystem {
+    fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|tmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs)$"
+    mount_points_exclude = "^/(dev|proc|run/credentials/.+|sys|var/lib/docker/.+)($|/)"
+    mount_timeout        = "5s"
+  }
+
+  netclass {
+    ignored_devices = "^(veth.*|cali.*|[a-f0-9]{15})$"
+  }
+
+  netdev {
+    device_exclude = "^(veth.*|cali.*|[a-f0-9]{15})$"
+  }
+}
+
+discovery.relabel "integrations_node_exporter" {
+  targets = prometheus.exporter.unix.integrations_node_exporter.targets
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/node_exporter"
+  }
+}
+
+prometheus.scrape "integrations_node_exporter" {
+  scrape_interval = "15s"
+  targets         = discovery.relabel.integrations_node_exporter.output
+  forward_to      = [prometheus.remote_write.swarm.receiver]
+}
+
+// ── Docker container metrics (cAdvisor built into Alloy) ──────────────────────
+// docker_only = true skips host-level cgroups — container metrics only.
+//
+// NOTE: cAdvisor logs "Failed to create existing container" errors for Swarm
+// task containers on nodes where the image layerdb doesn't exist locally
+// (e.g. the manager node running tasks whose images live on workers).
+// These errors are harmless — container_fs_* metrics are dropped below anyway
+// since host disk metrics are already covered by node_exporter.
+
+prometheus.exporter.cadvisor "integrations_cadvisor" {
+  docker_host      = "unix:///var/run/docker.sock"
+  docker_only      = true
+  storage_duration = "5m"
+}
+
+discovery.relabel "integrations_cadvisor" {
+  targets = prometheus.exporter.cadvisor.integrations_cadvisor.targets
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/cadvisor"
+  }
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+}
+
+prometheus.scrape "integrations_cadvisor" {
+  scrape_interval = "15s"
+  targets         = discovery.relabel.integrations_cadvisor.output
+  forward_to      = [prometheus.remote_write.swarm.receiver]
+}
+
+// ── Docker container logs ─────────────────────────────────────────────────────
+
+discovery.docker "logs_integrations_docker" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "5s"
+}
+
+discovery.relabel "logs_integrations_docker" {
+  targets = []
+
+  rule {
+    target_label = "job"
+    replacement  = "integrations/docker"
+  }
+
+  rule {
+    target_label = "instance"
+    replacement  = constants.hostname
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_stack_namespace"]
+    target_label  = "stack"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_service_name"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "logs_integrations_docker" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.docker.logs_integrations_docker.targets
+  relabel_rules    = discovery.relabel.logs_integrations_docker.rules
+  refresh_interval = "5s"
+  forward_to       = [loki.write.swarm.receiver]
+}
+
+// ── Systemd journal logs ──────────────────────────────────────────────────────
+
+discovery.relabel "logs_journal_rules" {
+  targets = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+
+  rule {
+    source_labels = ["__journal__boot_id"]
+    target_label  = "boot_id"
+  }
+
+  rule {
+    source_labels = ["__journal__transport"]
+    target_label  = "transport"
+  }
+
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "systemd_journal" {
+  max_age       = "24h0m0s"
+  labels        = {"job" = "systemd-journal", "instance" = constants.hostname}
+  relabel_rules = discovery.relabel.logs_journal_rules.rules
+  forward_to    = [loki.write.swarm.receiver]
+}
+
+// ── /var/log file logs ────────────────────────────────────────────────────────
+
+local.file_match "system_logs" {
+  path_targets = [{
+    __address__ = "localhost",
+    __path__    = "/var/log/{syslog,messages,auth.log,auth,*.log}",
+    instance    = constants.hostname,
+    job         = "integrations/node_exporter",
+  }]
+}
+
+loki.source.file "system_logs" {
+  targets    = local.file_match.system_logs.targets
+  forward_to = [loki.write.swarm.receiver]
+}
+
+// ── Alloy self-metrics ────────────────────────────────────────────────────────
+
+prometheus.exporter.self "alloy" {}
+
+prometheus.scrape "alloy_self" {
+  scrape_interval = "15s"
+  targets         = prometheus.exporter.self.alloy.targets
+  forward_to      = [prometheus.remote_write.swarm.receiver]
+}
+
+{% if inventory_hostname in groups['manager'] %}
+// ── Docker daemon metrics — nodes role (manager only) ────────────────────────
+// Uses the Swarm nodes role to discover all nodes and scrape Docker daemon
+// metrics centrally from the manager. One job covers all nodes automatically —
+// new nodes are picked up when they join the cluster without any config change.
+//
+// Requires in /etc/docker/daemon.json (already set by configure-docker.yml):
+//   { "metrics-addr": "0.0.0.0:9323", "experimental": true }
+//
+// Key metrics: container events, image pulls, build cache, goroutines,
+// swarm raft state, health check durations, engine version info.
+
+discovery.dockerswarm "docker_nodes" {
+  host = "unix:///var/run/docker.sock"
+  role = "nodes"
+}
+
+discovery.relabel "docker_nodes" {
+  targets = discovery.dockerswarm.docker_nodes.targets
+
+  // Only scrape active nodes — skip drained or down nodes
+  rule {
+    source_labels = ["__meta_dockerswarm_node_availability"]
+    regex         = "active"
+    action        = "keep"
+  }
+
+  // Build scrape address: node_host_ip:9323
+  // __meta_dockerswarm_node_address is the LAN IP (e.g. 192.168.0.241),
+  // reachable from the host without any overlay network involvement.
+  rule {
+    source_labels = ["__meta_dockerswarm_node_address"]
+    replacement   = "$1:9323"
+    target_label  = "__address__"
+  }
+
+  // Instance = node hostname
+  rule {
+    source_labels = ["__meta_dockerswarm_node_hostname"]
+    target_label  = "instance"
+  }
+}
+
+prometheus.scrape "docker_nodes" {
+  scrape_interval = "15s"
+  job_name        = "integrations/docker-daemon"
+  targets         = discovery.relabel.docker_nodes.output
+  forward_to      = [prometheus.remote_write.swarm.receiver]
+}
+
+// ── Docker Swarm service discovery (manager only) ─────────────────────────────
+// Only the manager node runs these pipelines — the manager socket has full
+// cluster visibility. Running SD on workers too would produce duplicate metrics.
+//
+// HOW SCRAPING WORKS (Alloy on host, not in overlay network):
+//   __meta_dockerswarm_node_address = host LAN IP — reachable from host
+//   10.0.x.x overlay IPs           — NOT reachable from host systemd service
+//
+// We use node_address + prometheus_port label as the scrape target.
+// The prometheus_port value MUST match a port published to the host.
+//
+// Opt a service in by adding deploy labels:
+//   prometheus_port: "9090"      (required — must be a published port)
+//   prometheus_path: "/metrics"   (optional — defaults to /metrics)
+
+// ── Global tasks (mode=global — one replica per node, like a daemonset) ───────
+
+discovery.dockerswarm "global_tasks" {
+  host = "unix:///var/run/docker.sock"
+  role = "tasks"
+
+  filter {
+    name   = "desired-state"
+    values = ["running"]
+  }
+}
+
+discovery.relabel "global_tasks" {
+  targets = discovery.dockerswarm.global_tasks.targets
+
+  // Only keep global-mode services
+  rule {
+    source_labels = ["__meta_dockerswarm_service_mode"]
+    regex         = "global"
+    action        = "keep"
+  }
+
+  // Drop ingress network entries — VIP round-robins across nodes,
+  // unreliable for direct scraping
+  rule {
+    source_labels = ["__meta_dockerswarm_network_ingress"]
+    regex         = "true"
+    action        = "drop"
+  }
+
+  // Drop swarm-overlay entries — tasks appear once per attached network,
+  // keep only the stack-private network to avoid duplicate scrapes
+  rule {
+    source_labels = ["__meta_dockerswarm_network_name"]
+    regex         = "swarm-overlay"
+    action        = "drop"
+  }
+
+  // Only keep services opted in with prometheus_port label
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_prometheus_port"]
+    regex         = ".+"
+    action        = "keep"
+  }
+
+  // Job = swarm service name
+  rule {
+    source_labels = ["__meta_dockerswarm_service_name"]
+    target_label  = "job"
+  }
+
+  // Stack name
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_com_docker_stack_namespace"]
+    target_label  = "stack"
+  }
+
+  // Instance = node hostname (global mode: one task per node)
+  rule {
+    source_labels = ["__meta_dockerswarm_node_hostname"]
+    target_label  = "instance"
+  }
+
+  // Default prometheus_path to /metrics if label not set
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_prometheus_path"]
+    regex         = "()"
+    replacement   = "/metrics"
+    target_label  = "__meta_dockerswarm_service_label_prometheus_path"
+  }
+
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_prometheus_path"]
+    target_label  = "__metrics_path__"
+  }
+
+  // Build scrape address: node_host_ip:prometheus_port
+  rule {
+    source_labels = ["__meta_dockerswarm_node_address"]
+    target_label  = "__address__"
+  }
+
+  rule {
+    source_labels = ["__address__", "__meta_dockerswarm_service_label_prometheus_port"]
+    regex         = "(.+);(.+)"
+    replacement   = "$1:$2"
+    target_label  = "__address__"
+  }
+}
+
+prometheus.scrape "global_tasks" {
+  scrape_interval = "15s"
+  targets         = discovery.relabel.global_tasks.output
+  forward_to      = [prometheus.remote_write.swarm.receiver]
+}
+
+// ── Replicated tasks (mode=replicated — fixed replica count) ──────────────────
+
+discovery.dockerswarm "replicated_tasks" {
+  host = "unix:///var/run/docker.sock"
+  role = "tasks"
+
+  filter {
+    name   = "desired-state"
+    values = ["running"]
+  }
+}
+
+discovery.relabel "replicated_tasks" {
+  targets = discovery.dockerswarm.replicated_tasks.targets
+
+  // Only keep replicated-mode services
+  rule {
+    source_labels = ["__meta_dockerswarm_service_mode"]
+    regex         = "replicated"
+    action        = "keep"
+  }
+
+  // Drop ingress network duplicates
+  rule {
+    source_labels = ["__meta_dockerswarm_network_ingress"]
+    regex         = "true"
+    action        = "drop"
+  }
+
+  // Drop swarm-overlay duplicates — keep only stack-private network entry
+  rule {
+    source_labels = ["__meta_dockerswarm_network_name"]
+    regex         = "swarm-overlay"
+    action        = "drop"
+  }
+
+  // Only keep services opted in with prometheus_port label
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_prometheus_port"]
+    regex         = ".+"
+    action        = "keep"
+  }
+
+  // Job = swarm service name
+  rule {
+    source_labels = ["__meta_dockerswarm_service_name"]
+    target_label  = "job"
+  }
+
+  // Stack name
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_com_docker_stack_namespace"]
+    target_label  = "stack"
+  }
+
+  // Instance = node hostname where the task is running
+  rule {
+    source_labels = ["__meta_dockerswarm_node_hostname"]
+    target_label  = "instance"
+  }
+
+  // Default prometheus_path to /metrics if label not set
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_prometheus_path"]
+    regex         = "()"
+    replacement   = "/metrics"
+    target_label  = "__meta_dockerswarm_service_label_prometheus_path"
+  }
+
+  rule {
+    source_labels = ["__meta_dockerswarm_service_label_prometheus_path"]
+    target_label  = "__metrics_path__"
+  }
+
+  // Build scrape address: node_host_ip:prometheus_port
+  // Each replica runs on a different node — node IP gets us to the right host.
+  // Published ingress ports are accessible on every node's host IP, so
+  // Alloy on the manager can reach replicas running on workers.
+  rule {
+    source_labels = ["__meta_dockerswarm_node_address"]
+    target_label  = "__address__"
+  }
+
+  rule {
+    source_labels = ["__address__", "__meta_dockerswarm_service_label_prometheus_port"]
+    regex         = "(.+);(.+)"
+    replacement   = "$1:$2"
+    target_label  = "__address__"
+  }
+}
+
+prometheus.scrape "replicated_tasks" {
+  scrape_interval = "15s"
+  targets         = discovery.relabel.replicated_tasks.output
+  forward_to      = [prometheus.remote_write.swarm.receiver]
+}
+{% endif %}
+
+// ── Live debugging (Alloy UI) ─────────────────────────────────────────────────
+livedebugging {}

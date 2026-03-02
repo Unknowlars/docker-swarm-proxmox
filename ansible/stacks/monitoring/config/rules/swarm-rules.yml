@@ -1,0 +1,43 @@
+groups:
+
+  - name: swarm-health
+    interval: 30s
+    rules:
+      - alert: SwarmNodeDown
+        expr: absent(up{job="node"}) or up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Swarm node unreachable"
+          description: "Node exporter on {{ $labels.instance }} has been down for >2m"
+
+      - alert: HighMemoryUsage
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage on {{ $labels.instance }}"
+          description: "Memory usage is {{ $value | humanizePercentage }}"
+
+      - alert: HighDiskUsage
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High disk usage on {{ $labels.instance }}"
+          description: "Root filesystem is {{ $value | humanizePercentage }} full"
+
+  - name: loki-health
+    interval: 30s
+    rules:
+      - alert: LokiRequestErrors
+        expr: 100 * sum(rate(loki_request_duration_seconds_count{status_code=~"5.."}[2m])) by (job)
+              / sum(rate(loki_request_duration_seconds_count[2m])) by (job) > 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Loki high error rate on {{ $labels.job }}"

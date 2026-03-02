@@ -1,0 +1,10 @@
+route:
+  receiver: default-receiver
+  group_wait: 30s
+  group_interval: 30m
+  repeat_interval: 4h
+  group_by: [alertname]
+
+receivers:
+  - name: default-receiver
+    # Add webhook/email/Slack receivers here as needed

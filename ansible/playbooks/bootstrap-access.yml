@@ -1,0 +1,49 @@
+---
+- name: Bootstrap dedicated Ansible access account
+  hosts: manager:workers
+  gather_facts: false
+  become: true
+
+  vars:
+    ansible_user: "{{ bootstrap_user }}"
+    ansible_ssh_private_key_file: "{{ bootstrap_ssh_private_key_file }}"
+    ansible_ssh_common_args: "{{ bootstrap_ssh_common_args }}"
+
+  tasks:
+    - name: Wait for SSH connectivity using bootstrap account
+      ansible.builtin.wait_for_connection:
+        delay: 3
+        timeout: 600
+
+    - name: Ensure managed Ansible user exists
+      ansible.builtin.user:
+        name: "{{ ansible_managed_user }}"
+        shell: /bin/bash
+        create_home: true
+        state: present
+
+    - name: Ensure managed user .ssh directory exists
+      ansible.builtin.file:
+        path: "/home/{{ ansible_managed_user }}/.ssh"
+        state: directory
+        owner: "{{ ansible_managed_user }}"
+        group: "{{ ansible_managed_user }}"
+        mode: "0700"
+
+    - name: Install managed user authorized key
+      ansible.builtin.copy:
+        dest: "/home/{{ ansible_managed_user }}/.ssh/authorized_keys"
+        content: "{{ ansible_managed_public_key }}\n"
+        owner: "{{ ansible_managed_user }}"
+        group: "{{ ansible_managed_user }}"
+        mode: "0600"
+
+    - name: Enable passwordless sudo for managed user
+      ansible.builtin.copy:
+        dest: "/etc/sudoers.d/{{ ansible_managed_user }}"
+        content: "{{ ansible_managed_user }} ALL=(ALL) NOPASSWD:ALL\n"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: "visudo -cf %s"
+      when: ansible_managed_sudo_nopasswd | bool

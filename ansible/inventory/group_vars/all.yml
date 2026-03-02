@@ -1,0 +1,53 @@
+---
+docker_apt_arch_map:
+  x86_64: amd64
+  aarch64: arm64
+  armv7l: armhf
+
+docker_apt_arch: "{{ docker_apt_arch_map.get(ansible_facts['architecture'], ansible_facts['architecture']) }}"
+
+docker_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-buildx-plugin
+  - docker-compose-plugin
+
+swarm_manager_port: 2377
+swarm_advertise_addr: "{{ ansible_host }}"
+
+smoke_service_name: swarm-smoke
+smoke_service_image: nginx:alpine
+smoke_service_replicas: 3
+smoke_service_port: 8080
+
+swarm_overlay_network_name: swarm-overlay
+swarm_overlay_network_attachable: true
+swarm_overlay_network_encrypted: true
+swarm_overlay_network_subnet: ""
+
+nfs_server: "192.168.0.238"
+nfs_export_path: "/mnt/new_ssd/swarm"
+nfs_mount_point: "/mnt/swarm-shared"
+nfs_mount_options: "defaults,_netdev,nfsvers=4,hard,timeo=600,retrans=2"
+
+# ── NFS (kept for reference / legacy) ─────────────────────────────────────────
+# nfs_server: "192.168.0.238"
+# nfs_export_path: "/mnt/new_ssd/swarm"
+# nfs_mount_point: "/mnt/swarm-shared"
+# nfs_mount_options: "defaults,_netdev,nfsvers=4,hard,timeo=600,retrans=2"
+
+# ── GlusterFS ─────────────────────────────────────────────────────────────────
+
+# Parent mount point for the dedicated XFS brick disk (where the raw disk is mounted).
+# This is NOT the brick itself — bricks must live in a subdir per GlusterFS best practice.
+glusterfs_brick_parent: "/gluster/brick"
+
+# The actual GlusterFS brick directory passed to 'gluster volume create'.
+glusterfs_brick_dir: "/gluster/brick/vol"
+
+# Replicated volume name
+glusterfs_volume_name: "swarm-vol"
+
+# FUSE mount point on each node — Docker stacks bind-mount subdirs from here
+glusterfs_mount_point: "/mnt/gluster"

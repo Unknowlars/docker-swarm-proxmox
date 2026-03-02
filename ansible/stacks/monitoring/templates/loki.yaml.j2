@@ -1,0 +1,131 @@
+# Loki — Simple Scalable Deployment (read / write / backend)
+# Rendered by Ansible deploy-stack.yml from templates/loki.yaml.j2
+# S3 credentials injected at container runtime via environment variables.
+# Chunks and indexes stored in Garage S3 on TrueNAS ({{ loki_s3_endpoint }}).
+
+auth_enabled: true
+
+server:
+  http_listen_address: 0.0.0.0
+  grpc_listen_address: 0.0.0.0
+  http_listen_port: 3100
+  grpc_listen_port: 9095
+  log_level: info
+
+common:
+  path_prefix: /loki
+  compactor_address: http://loki-backend:3100
+  replication_factor: {{ loki_replication_factor }}
+
+storage_config:
+  aws:
+    endpoint: {{ loki_s3_endpoint }}
+    region: {{ loki_s3_region }}
+    insecure: true
+    bucketnames: {{ loki_s3_bucket_chunks }}
+    access_key_id: ${LOKI_S3_ACCESS_KEY_ID}
+    secret_access_key: ${LOKI_S3_SECRET_ACCESS_KEY}
+    s3forcepathstyle: true
+
+memberlist:
+  join_members:
+    - "tasks.loki-read"
+    - "tasks.loki-write"
+    - "tasks.loki-backend"
+  dead_node_reclaim_time: 30s
+  gossip_to_dead_nodes_time: 15s
+  left_ingesters_timeout: 30s
+  bind_addr: ['0.0.0.0']
+  bind_port: 7946
+  gossip_interval: 2s
+
+ingester:
+  lifecycler:
+    join_after: 10s
+    observe_period: 5s
+    ring:
+      replication_factor: {{ loki_replication_factor }}
+      kvstore:
+        store: memberlist
+    final_sleep: 0s
+  chunk_idle_period: 1m
+  wal:
+    enabled: true
+    dir: /loki/wal
+  max_chunk_age: 1m
+  chunk_retain_period: 30s
+  chunk_encoding: snappy
+  chunk_target_size: 1572864
+  chunk_block_size: 262144
+  flush_op_timeout: 10s
+
+ruler:
+  enable_api: true
+  enable_sharding: true
+  wal:
+    dir: /loki/ruler-wal
+  evaluation:
+    mode: remote
+    query_frontend:
+      address: dns:///loki-read:9095
+  storage:
+    type: s3
+    s3:
+      endpoint: {{ loki_s3_endpoint }}
+      region: {{ loki_s3_region }}
+      insecure: true
+      bucketnames: {{ loki_s3_bucket_ruler }}
+      access_key_id: ${LOKI_S3_ACCESS_KEY_ID}
+      secret_access_key: ${LOKI_S3_SECRET_ACCESS_KEY}
+      s3forcepathstyle: true
+  rule_path: /loki/prom-rules
+  remote_write:
+    enabled: true
+    clients:
+      local:
+        url: http://prometheus:9090/api/v1/write
+        queue_config:
+          capacity: 1
+          batch_send_deadline: 0s
+
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: s3
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  max_cache_freshness_per_query: 10m
+  reject_old_samples: true
+  reject_old_samples_max_age: 1h
+  ingestion_rate_mb: {{ loki_ingestion_rate_mb }}
+  ingestion_burst_size_mb: {{ loki_ingestion_burst_mb }}
+  split_queries_by_interval: 15m
+  volume_enabled: true
+  retention_period: {{ loki_retention_hours }}h
+
+compactor:
+  working_directory: /tmp/compactor
+  delete_request_store: s3
+  retention_enabled: true
+
+query_range:
+  align_queries_with_step: true
+  max_retries: 5
+  parallelise_shardable_queries: true
+  cache_results: true
+
+frontend:
+  log_queries_longer_than: 5s
+  compress_responses: true
+  max_outstanding_per_tenant: 2048
+
+query_scheduler:
+  max_outstanding_requests_per_tenant: 1024
+
+querier:
+  query_ingesters_within: 2h

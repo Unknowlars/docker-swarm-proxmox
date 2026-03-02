@@ -1,0 +1,26 @@
+---
+- name: Remove Glance Stack from Swarm
+  hosts: manager
+  become: false
+  gather_facts: true
+
+  tasks:
+    - name: Remove Glance stack
+      community.docker.docker_stack:
+        name: glance
+        state: absent
+      register: stack_remove
+
+    - name: Display removal result
+      ansible.builtin.debug:
+        var: stack_remove
+
+    - name: Verify stack is removed
+      ansible.builtin.command:
+        cmd: "docker stack ls"
+      changed_when: false
+      register: stack_list
+
+    - name: Show remaining stacks
+      ansible.builtin.debug:
+        var: stack_list.stdout

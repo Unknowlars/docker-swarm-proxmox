@@ -1,0 +1,126 @@
+---
+# configure-alloy.yml
+#
+# Installs Grafana Alloy on all swarm nodes (manager + workers) as a systemd
+# service using the official grafana.grafana.alloy Ansible role.
+#
+# Alloy replaces both Promtail and node-exporter containers:
+#   - Linux host metrics (prometheus.exporter.unix)
+#   - Docker container metrics (prometheus.exporter.cadvisor)
+#   - Docker container logs (loki.source.docker)
+#   - Systemd journal logs (loki.source.journal)
+#
+# Prerequisites:
+#   ansible-galaxy collection install grafana.grafana
+#   (run via: make install-deps)
+#
+# Usage:
+#   make configure-alloy
+#   ansible-playbook -i inventory/hosts.yml playbooks/configure-alloy.yml
+
+- name: Install and configure Grafana Alloy on all swarm nodes
+  hosts: manager,workers
+  become: true
+  gather_facts: true
+
+  vars:
+    # Alloy HTTP UI listen address — expose on all interfaces so you can
+    # reach the debug UI at http://<node-ip>:12345 from your laptop.
+    alloy_custom_args: "--server.http.listen-addr=0.0.0.0:12345"
+
+    # Alloy config is rendered from templates/alloy/config.alloy.j2
+    # using the vars below. The role writes it to /etc/alloy/config.alloy.
+    alloy_config: "{{ lookup('template', playbook_dir + '/../templates/alloy/config.alloy.j2') }}"
+
+    # Where Alloy pushes data. Points at the manager node — Docker Swarm's
+    # routing mesh ensures any published port on any node IP works, but the
+    # manager IP is the most stable target.
+    swarm_prometheus_host: "{{ hostvars[groups['manager'][0]]['ansible_host'] }}"
+    swarm_prometheus_port: "9090"
+    swarm_loki_host: "{{ hostvars[groups['manager'][0]]['ansible_host'] }}"
+    swarm_loki_gateway_port: "3100"
+    loki_tenant_id: "swarm"
+
+  pre_tasks:
+    - name: Ensure ansible user can read Docker socket
+      ansible.builtin.user:
+        name: alloy
+        groups: docker
+        append: true
+      # User is created by the Alloy role; this task runs after.
+      # We use a handler-style approach: role runs first, then we add the group.
+      # If alloy user doesn't exist yet this will be re-run by the handler below.
+      ignore_errors: true
+# /var/log itself is 755 but many files inside are 640 root:adm.
+# The adm group covers most cases; ACL is a fallback for edge cases.
+    - name: Grant alloy read ACL on /var/log (covers files not owned by adm)
+      ansible.builtin.command: setfacl -R -m u:alloy:rX /var/log
+      changed_when: false
+      failed_when: false  # non-fatal — some filesystems don't support ACL
+
+    - name: Make /var/log ACL persistent for new files (default ACL)
+      ansible.builtin.command: setfacl -R -d -m u:alloy:rX /var/log
+      changed_when: false
+      failed_when: false
+
+    - name: Grant alloy read ACL on Docker container log dir
+      ansible.builtin.command: setfacl -R -m u:alloy:rX /var/lib/docker/containers
+      changed_when: false
+      failed_when: false
+
+    - name: Make Docker container log ACL persistent for new containers
+      ansible.builtin.command: setfacl -R -d -m u:alloy:rX /var/lib/docker/containers
+      changed_when: false
+      failed_when: false
+
+  roles:
+    - role: grafana.grafana.alloy
+
+  post_tasks:
+    - name: Add alloy user to docker group (for Docker socket access)
+      ansible.builtin.user:
+        name: alloy
+        groups: docker
+        append: true
+
+    - name: Ensure ACL tooling is present (setfacl/getfacl)
+      ansible.builtin.package:
+        name: acl
+        state: present
+
+    - name: Grant alloy r/x ACL on /var/lib/docker (for cAdvisor)
+      ansible.builtin.command: "setfacl -R -m u:alloy:rx /var/lib/docker/"
+      changed_when: false
+      failed_when: false
+
+    - name: Make /var/lib/docker ACL persistent for new dirs (default ACL)
+      ansible.builtin.command: "setfacl -R -m d:u:alloy:rx /var/lib/docker/"
+      changed_when: false
+      failed_when: false
+
+    - name: Restart Alloy to pick up docker group membership + ACL access
+      ansible.builtin.systemd:
+        name: alloy
+        state: restarted
+        daemon_reload: true        
+
+    - name: Restart Alloy to pick up docker group membership
+      ansible.builtin.systemd:
+        name: alloy
+        state: restarted
+        daemon_reload: true
+
+    - name: Wait for Alloy to become healthy
+      ansible.builtin.uri:
+        url: "http://localhost:12345/-/ready"
+        status_code: 200
+        timeout: 5
+      register: alloy_health
+      until: alloy_health.status == 200
+      retries: 12
+      delay: 5
+      changed_when: false
+
+    - name: Confirm Alloy is running
+      ansible.builtin.debug:
+        msg: "Alloy is healthy on {{ inventory_hostname }} ({{ ansible_host }})"

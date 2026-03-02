@@ -1,0 +1,99 @@
+---
+- name: Initialize swarm on manager
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Check manager swarm state
+      ansible.builtin.command:
+        argv:
+          - docker
+          - info
+          - --format
+          - "{{ '{{.Swarm.LocalNodeState}}' }}"
+      register: manager_swarm_state
+      changed_when: false
+      failed_when: false
+
+    - name: Initialize swarm manager
+      ansible.builtin.command:
+        argv:
+          - docker
+          - swarm
+          - init
+          - --advertise-addr
+          - "{{ swarm_advertise_addr }}"
+      when: manager_swarm_state.stdout != "active"
+
+    - name: Read worker join token
+      ansible.builtin.command:
+        argv:
+          - docker
+          - swarm
+          - join-token
+          - -q
+          - worker
+      register: swarm_worker_token
+      changed_when: false
+      no_log: true
+
+    - name: Store worker join token
+      ansible.builtin.set_fact:
+        swarm_worker_join_token: "{{ swarm_worker_token.stdout }}"
+      no_log: true
+
+- name: Join workers to swarm
+  hosts: workers
+  become: true
+  gather_facts: false
+  vars:
+    manager_host: "{{ groups['manager'][0] }}"
+    manager_addr: "{{ hostvars[manager_host].ansible_host }}"
+    worker_token: "{{ hostvars[manager_host].swarm_worker_join_token }}"
+
+  tasks:
+    - name: Check worker swarm state
+      ansible.builtin.command:
+        argv:
+          - docker
+          - info
+          - --format
+          - "{{ '{{.Swarm.LocalNodeState}}' }}"
+      register: worker_swarm_state
+      changed_when: false
+      failed_when: false
+
+    - name: Join worker node to swarm
+      ansible.builtin.command:
+        argv:
+          - docker
+          - swarm
+          - join
+          - --token
+          - "{{ worker_token }}"
+          - "{{ manager_addr }}:{{ swarm_manager_port }}"
+      when: worker_swarm_state.stdout != "active"
+      no_log: true
+
+- name: Wait for expected node count
+  hosts: manager
+  become: true
+  gather_facts: false
+  vars:
+    expected_node_count: "{{ (groups['manager'] | length) + (groups['workers'] | length) }}"
+
+  tasks:
+    - name: Wait until all nodes are visible
+      ansible.builtin.command:
+        argv:
+          - docker
+          - node
+          - ls
+          - --format
+          - "{{ '{{.ID}}' }}"
+      register: joined_nodes
+      changed_when: false
+      retries: 20
+      delay: 6
+      until: joined_nodes.stdout_lines | length == (expected_node_count | int)

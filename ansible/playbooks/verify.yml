@@ -1,0 +1,199 @@
+---
+- name: Verify swarm health and deploy smoke test service
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  vars:
+    expected_smoke_replicas: "{{ smoke_service_replicas | string }}/{{ smoke_service_replicas | string }}"
+    expected_node_count: "{{ (groups['manager'] | length) + (groups['workers'] | length) }}"
+
+  tasks:
+
+    - name: Collect node status
+      ansible.builtin.command:
+        argv:
+          - docker
+          - node
+          - ls
+          - --format
+          - "{{ '{{.Hostname}} {{.Status}}' }}"
+      register: node_status
+      changed_when: false
+
+    - name: Assert all nodes are ready
+      ansible.builtin.assert:
+        that:
+          - node_status.stdout_lines | length == (expected_node_count | int)
+          - (node_status.stdout_lines | select('match', '.* Ready$') | list | length) == (expected_node_count | int)
+        fail_msg: "Swarm does not have all expected nodes in Ready state"
+
+    - name: Get existing services
+      ansible.builtin.command:
+        argv:
+          - docker
+          - service
+          - ls
+          - --format
+          - "{{ '{{.Name}}' }}"
+      register: existing_services
+      changed_when: false
+
+    - name: Create smoke test service
+      ansible.builtin.command:
+        argv:
+          - docker
+          - service
+          - create
+          - --name
+          - "{{ smoke_service_name }}"
+          - --replicas
+          - "{{ smoke_service_replicas | string }}"
+          - --publish
+          - "published={{ smoke_service_port }},target=80"
+          - "{{ smoke_service_image }}"
+      when: smoke_service_name not in existing_services.stdout_lines
+
+    - name: Wait for smoke service to converge
+      ansible.builtin.command:
+        argv:
+          - docker
+          - service
+          - ls
+          - --filter
+          - "name={{ smoke_service_name }}"
+          - --format
+          - "{{ '{{.Replicas}}' }}"
+      register: smoke_replicas
+      changed_when: false
+      retries: 20
+      delay: 6
+      until: smoke_replicas.stdout == expected_smoke_replicas
+
+    - name: Validate smoke service over routing mesh on manager
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ smoke_service_port }}"
+        status_code: 200
+      register: smoke_http
+      retries: 10
+      delay: 3
+      until: smoke_http.status == 200
+
+- name: Validate routing mesh from all nodes
+  hosts: manager:workers
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Validate smoke service endpoint on each node IP
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ smoke_service_port }}"
+        status_code: 200
+      register: node_mesh_http
+      retries: 10
+      delay: 3
+      until: node_mesh_http.status == 200
+
+# ── GlusterFS shared storage verification ─────────────────────────────────────
+
+- name: Verify GlusterFS brick disk mount on all nodes
+  hosts: manager:workers
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Check brick parent is mounted as XFS
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -nr
+          - -o
+          - FSTYPE
+          - --target
+          - "{{ glusterfs_brick_parent }}"
+      register: brick_fstype
+      changed_when: false
+
+    - name: Assert brick disk is mounted as XFS
+      ansible.builtin.assert:
+        that:
+          - brick_fstype.stdout | trim == "xfs"
+        fail_msg: "GlusterFS brick disk is not mounted as XFS on {{ inventory_hostname }}"
+
+    - name: Check GlusterFS FUSE volume is mounted
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - -nr
+          - -o
+          - FSTYPE,SOURCE
+          - --target
+          - "{{ glusterfs_mount_point }}"
+      register: gluster_mount_info
+      changed_when: false
+
+    - name: Assert GlusterFS FUSE volume is mounted
+      ansible.builtin.assert:
+        that:
+          - "'fuse.glusterfs' in gluster_mount_info.stdout"
+        fail_msg: "GlusterFS FUSE volume is not mounted on {{ inventory_hostname }} at {{ glusterfs_mount_point }}"
+
+- name: Verify shared writes are visible across all nodes (manager → workers)
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Generate marker timestamp
+      ansible.builtin.command:
+        argv: [date, +%s]
+      register: marker_epoch
+      changed_when: false
+
+    - name: Set marker filename fact
+      ansible.builtin.set_fact:
+        gluster_verify_marker: ".swarm-gluster-check-{{ marker_epoch.stdout }}"
+
+    - name: Create marker file on GlusterFS mount
+      ansible.builtin.copy:
+        dest: "{{ glusterfs_mount_point }}/{{ gluster_verify_marker }}"
+        content: "created-by={{ inventory_hostname }}\n"
+        mode: "0644"
+
+- name: Verify marker is visible on workers
+  hosts: workers
+  become: true
+  gather_facts: false
+
+  vars:
+    manager_host: "{{ groups['manager'][0] }}"
+    gluster_verify_marker: "{{ hostvars[manager_host].gluster_verify_marker }}"
+
+  tasks:
+
+    - name: Stat marker file from worker
+      ansible.builtin.stat:
+        path: "{{ glusterfs_mount_point }}/{{ gluster_verify_marker }}"
+      register: marker_stat
+
+    - name: Assert marker file is visible across GlusterFS
+      ansible.builtin.assert:
+        that:
+          - marker_stat.stat.exists
+        fail_msg: "GlusterFS shared marker not visible on {{ inventory_hostname }} — replication may be broken"
+
+- name: Cleanup marker file
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Remove marker file
+      ansible.builtin.file:
+        path: "{{ glusterfs_mount_point }}/{{ gluster_verify_marker }}"
+        state: absent
+      when: gluster_verify_marker is defined

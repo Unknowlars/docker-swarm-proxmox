@@ -1,0 +1,42 @@
+---
+# remove-stack.yml — safely remove a stack and its volumes.
+# Usage: ansible-playbook remove-stack.yml -e stack_name=<n>
+# Or:    make remove-stack STACK=<n>
+
+- name: Remove Docker Swarm stack
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  pre_tasks:
+
+    - name: Validate stack_name is set
+      ansible.builtin.fail:
+        msg: "stack_name must be set: ansible-playbook remove-stack.yml -e stack_name=<n>"
+      when: stack_name is not defined or stack_name | trim == ""
+
+  tasks:
+
+    - name: Remove stack
+      ansible.builtin.command:
+        cmd: "docker stack rm {{ stack_name }} || true"
+      changed_when: false
+
+    - name: Wait for services to be removed
+      ansible.builtin.pause:
+        seconds: 10
+
+    - name: Remove stack volumes
+      ansible.builtin.shell:
+        cmd: "docker volume ls -q | grep '^{{ stack_name }}_' | xargs -r docker volume rm 2>/dev/null || true"
+      changed_when: false
+
+    - name: Confirm removal
+      ansible.builtin.command:
+        cmd: "docker stack ls"
+      changed_when: false
+      register: stacks_remaining
+
+    - name: Show remaining stacks
+      ansible.builtin.debug:
+        var: stacks_remaining.stdout_lines

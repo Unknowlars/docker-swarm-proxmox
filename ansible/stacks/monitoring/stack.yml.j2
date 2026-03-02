@@ -1,0 +1,210 @@
+# Monitoring Stack — Grafana + Loki (SSD) + Prometheus + Alertmanager
+#
+# Loki chunks/indexes → Garage S3 on TrueNAS ({{ loki_s3_endpoint }})
+# Grafana + Prometheus + Alertmanager state → GlusterFS
+#
+# Metrics and logs are collected by Grafana Alloy installed as a systemd
+# service on each swarm node (not as containers). Alloy handles:
+#   - Linux host metrics (prometheus.exporter.unix → replaces node-exporter)
+#   - Docker container metrics (prometheus.exporter.cadvisor → built-in)
+#   - Docker container logs (loki.source.docker → replaces Promtail)
+#   - Systemd journal logs (loki.source.journal)
+#
+# Alloy pushes directly to Prometheus (port 9090) and Loki gateway (port 3100)
+# via Docker Swarm's routing mesh.
+
+version: "3.8"
+
+x-loki-common: &loki-common
+  image: {{ loki_image }}
+  volumes:
+    - {{ glusterfs_mount_point }}/docker-data/monitoring/loki.yaml:/etc/loki/loki.yaml:ro
+    - {{ glusterfs_mount_point }}/docker-data/monitoring/rules:/loki/rules:ro
+    - {{ glusterfs_mount_point }}/docker-data/monitoring/resolv.conf:/etc/resolv.conf:ro
+  environment:
+    LOKI_S3_ACCESS_KEY_ID: "{{ loki_s3_access_key_id }}"
+    LOKI_S3_SECRET_ACCESS_KEY: "{{ loki_s3_secret_access_key }}"
+  tmpfs:
+    - /loki/wal
+    - /loki/ruler-wal
+    - /tmp/compactor
+  networks:
+    - monitoring
+    - {{ swarm_overlay_network_name }}
+
+services:
+
+  # ── Grafana ─────────────────────────────────────────────────────────────────
+  grafana:
+    image: {{ grafana_image }}
+    ports:
+      - "{{ grafana_port }}:3000"
+    labels:
+      prometheus_port: "3000"
+      prometheus_path: "/metrics"
+    environment:
+      GF_PATHS_PROVISIONING: /etc/grafana/provisioning
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: "{{ grafana_admin_password }}"
+      GF_SERVER_ROOT_URL: "http://{{ hostvars[groups['manager'][0]]['ansible_host'] }}:{{ grafana_port }}"
+    volumes:
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/grafana-data:/var/lib/grafana
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/grafana:/etc/grafana/provisioning/datasources:ro
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/resolv.conf:/etc/resolv.conf:ro
+    networks:
+      - monitoring
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == worker
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 3
+
+  # ── Prometheus ──────────────────────────────────────────────────────────────
+  # Receives remote_write from Alloy on each node.
+  # Port 9090 is published so Alloy (systemd, outside overlay) can reach it.
+  # Docker socket is mounted for Swarm service discovery.
+  prometheus:
+    image: {{ prometheus_image }}
+    labels:
+      prometheus_port: "9090"    
+    ports:
+      - "9090:9090"
+    volumes:
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/rules:/etc/prometheus/rules:ro
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/prometheus:/prometheus
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/resolv.conf:/etc/resolv.conf:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --query.lookback-delta=30s
+      - --web.enable-remote-write-receiver
+    networks:
+      - monitoring
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == worker
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 3
+
+  # ── Alertmanager ────────────────────────────────────────────────────────────
+  alertmanager:
+    image: {{ alertmanager_image }}
+    ports:
+      - "{{ alertmanager_port }}:9093"
+    labels:
+      prometheus_port: "9093"
+      prometheus_path: "/metrics"
+    volumes:
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/alertmanager.yml:/config/alertmanager.yml:ro
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/alertmanager:/data
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/resolv.conf:/etc/resolv.conf:ro
+    command:
+      - --config.file=/config/alertmanager.yml
+      - --storage.path=/data
+      - --log.level=info
+    networks:
+      - monitoring
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == worker
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 3
+
+  # ── Loki gateway (nginx) ────────────────────────────────────────────────────
+  # Port 3100 published so Alloy (systemd, outside overlay) can push logs.
+  loki-gateway:
+    image: nginx:1.27-alpine
+    labels:
+      prometheus_port: "9093"
+      prometheus_path: "/metrics"    
+    volumes:
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/nginx.conf:/etc/nginx/nginx.conf:ro
+      - {{ glusterfs_mount_point }}/docker-data/monitoring/resolv.conf:/etc/resolv.conf:ro
+    ports:
+      - "3100:80"
+    networks:
+      - monitoring
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == worker
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+
+  # ── Loki read ───────────────────────────────────────────────────────────────
+  loki-read:
+    <<: *loki-common
+    command: -config.file=/etc/loki/loki.yaml -target=read -legacy-read-mode=false -config.expand-env=true
+    labels:
+      prometheus_port: "3100"
+      prometheus_path: "/metrics"
+    deploy:
+      replicas: 3
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 5
+      update_config:
+        parallelism: 1
+        delay: 30s
+
+  # ── Loki write ──────────────────────────────────────────────────────────────
+  loki-write:
+    <<: *loki-common
+    command: -config.file=/etc/loki/loki.yaml -target=write -config.expand-env=true
+    labels:
+      prometheus_port: "3100"
+      prometheus_path: "/metrics"
+    deploy:
+      replicas: 3
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 5
+      update_config:
+        parallelism: 1
+        delay: 30s
+
+  # ── Loki backend ────────────────────────────────────────────────────────────
+  loki-backend:
+    <<: *loki-common
+    command: -config.file=/etc/loki/loki.yaml -target=backend -legacy-read-mode=false -config.expand-env=true
+    labels:
+      prometheus_port: "3100"
+      prometheus_path: "/metrics"
+    deploy:
+      replicas: 3
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+        max_attempts: 5
+      update_config:
+        parallelism: 1
+        delay: 30s
+
+networks:
+  monitoring:
+    driver: overlay
+    attachable: true
+    driver_opts:
+      com.docker.network.enable_ipv6: "false"
+  {{ swarm_overlay_network_name }}:
+    external: true

@@ -1,0 +1,58 @@
+---
+- name: Configure baseline swarm overlay network
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Validate swarm overlay network name
+      ansible.builtin.assert:
+        that:
+          - swarm_overlay_network_name | trim != ""
+        fail_msg: "swarm_overlay_network_name must not be empty"
+
+    - name: Check if baseline overlay network already exists
+      ansible.builtin.command:
+        argv:
+          - docker
+          - network
+          - inspect
+          - "{{ swarm_overlay_network_name }}"
+      register: swarm_overlay_network_check
+      changed_when: false
+      failed_when: false
+
+    - name: Create baseline overlay network
+      ansible.builtin.command:
+        cmd: >-
+          docker network create
+          --driver overlay
+          {% if swarm_overlay_network_attachable | bool %}--attachable{% endif %}
+          {% if swarm_overlay_network_encrypted | bool %}--opt encrypted{% endif %}
+          {% if swarm_overlay_network_subnet | trim != '' %}--subnet {{ swarm_overlay_network_subnet }}{% endif %}
+          {{ swarm_overlay_network_name }}
+      when: swarm_overlay_network_check.rc != 0
+
+    - name: Inspect baseline overlay network
+      ansible.builtin.command:
+        argv:
+          - docker
+          - network
+          - inspect
+          - --format
+          - "{{ '{{json .}}' }}"
+          - "{{ swarm_overlay_network_name }}"
+      register: swarm_overlay_network_json
+      changed_when: false
+
+    - name: Parse overlay network metadata
+      ansible.builtin.set_fact:
+        swarm_overlay_network_state: "{{ swarm_overlay_network_json.stdout | from_json }}"
+
+    - name: Assert baseline overlay network properties
+      ansible.builtin.assert:
+        that:
+          - swarm_overlay_network_state.Driver == "overlay"
+          - (not (swarm_overlay_network_attachable | bool)) or (swarm_overlay_network_state.Attachable | bool)
+          - (not (swarm_overlay_network_encrypted | bool)) or ('encrypted' in (swarm_overlay_network_state.Options | default({})))
+        fail_msg: "Overlay network exists but does not match expected baseline configuration"

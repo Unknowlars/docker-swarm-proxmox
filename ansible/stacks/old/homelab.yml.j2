@@ -1,0 +1,1810 @@
+- name: Homelab
+  # Optionally, if you only have a single page you can hide the desktop navigation for a cleaner look
+  # hide-desktop-navigation: true
+  columns:
+    - size: small
+      widgets:
+        - type: calendar
+          first-day-of-week: monday
+
+        - type: rss
+          limit: 10
+          collapse-after: 3
+          cache: 12h
+          feeds:
+            - url: https://selfh.st/rss/
+              title: selfh.st
+            - url: https://www.dr.dk/nyheder/service/feeds/senestenyt
+              title: DR seneste nyt
+#        - type: twitch-channels
+#          channels:
+#            - theprimeagen
+#            - j_blow
+#            - piratesoftware
+#            - cohhcarnage
+#            - christitustech
+#            - EJ_SA
+
+
+
+
+
+    - size: full
+      widgets:
+        - type: group
+          widgets:
+            - type: hacker-news
+
+        - type: videos
+          channels:
+            - UCXuqSBlHAE6Xw-yeJA0Tunw # Linus Tech Tips
+            - UCR-DXc1voovS8nhAvccRZhg # Jeff Geerling
+            - UCsBjURrPoezykLs9EqgamOA # Fireship
+            - UCBJycsmduvYEL83R_U4JriQ # Marques Brownlee
+            - UCHnyfMqiRRG1u-2MsSQLbXA # Veritasium
+
+        - type: group
+          widgets:
+            - type: reddit
+              subreddit: technology
+              show-thumbnails: true
+            - type: reddit
+              subreddit: selfhosted
+              show-thumbnails: true
+
+    - size: small
+      widgets:
+        - type: weather
+          location: copenhagen, denmark
+          units: metric  # alternatively "imperial"
+          hour-format: 12h  # alternatively "24h"
+          # hide-location: true
+
+        - type: markets
+          markets:
+            - symbol: SPY
+              name: S&P 500
+            - symbol: BTC-USD
+              name: Bitcoin
+            - symbol: NVDA
+              name: NVIDIA
+            - symbol: AAPL
+              name: Apple
+            - symbol: NETC.co
+              name: Netcompany
+
+        - type: releases
+          cache: 1d
+          repositories:
+            - glanceapp/glance
+            - go-gitea/gitea
+            - immich-app/immich
+            - syncthing/syncthing
+
+        # --- AdGuard Integration ---
+        - type: dns-stats
+          service: adguard
+          url: "http://192.168.0.170"
+          username: admin
+          password: DKGhetto2019!
+
+
+
+
+- name: Homelab Services
+  columns:
+    - size: full
+      widgets:
+        # Add this at the top of your widgets list
+        - type: custom-api
+          title: Server Stats
+          cache: 5m
+          options:
+            base-url: ${BESZEL_URL}
+            api-key: ${BESZEL_TOKEN}
+          template: |
+            {{/* Required config options */}}
+            {{ $baseURL := .Options.StringOr "base-url" "" }}
+            {{ $apiKey := .Options.StringOr "api-key" "" }}
+          
+            {{/* Error message template */}}
+            {{ define "errorMsg" }}
+              <div class="widget-error-header">
+                <div class="color-negative size-h3">ERROR</div>
+                <svg class="widget-error-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z"></path>
+                </svg>
+              </div>
+              <p class="break-all">{{ . }}</p>
+            {{ end }}
+          
+            {{ define "formatGigabytes" }}
+              {{ $value := . }}
+              {{ $label := "GB" }}
+              {{- if lt $value 1.0 }}
+                {{ $value = mul $value 1000.0 }}
+                {{ $label = "MB" }}
+              {{- else if lt $value 1000.0 }}
+              {{ else }}
+                {{ $value = div $value 1000.0 }}
+                {{ $label = "TB" }}
+              {{ end }}
+              {{ printf "%.1f" $value }} <span class="color-base size-h5">{{ $label }}</span>
+            {{ end }}
+          
+            {{/* Check required fields */}}
+            {{ if or (eq $baseURL "") (eq $apiKey "") }}
+              {{ template "errorMsg" "Some required options are not set." }}
+            {{ else }}
+          
+              {{ $token := concat "Bearer " $apiKey }}
+          
+              {{ $systemsResponse := newRequest (print $baseURL "/api/collections/systems/records")
+                  | withHeader "Authorization" $token
+                  | getResponse }}
+              {{ $systems := $systemsResponse.JSON.Array "items" }}
+          
+          
+              {{ range $n, $system := $systems }}
+                {{ $status := $system.String "status" }}
+          
+                {{ $systemStatsRequest := newRequest (print $baseURL "/api/collections/system_stats/records")
+                    | withHeader "Authorization" $token
+                    | withParameter "sort" "-created"
+                    | withParameter "page" "1"
+                    | withParameter "perPage" "1"
+                    | withParameter "filter" (print "type='1m'&&system='" ($system.String "id") "'")
+                    | getResponse }}
+          
+                {{ $systemStatItems := $systemStatsRequest.JSON.Array "items" }}
+          
+                {{ $hostname := $system.String "name" }}
+                {{ $uptimeSec := $system.Float "info.u" }}
+          
+                {{ $systemTemp := $system.Float "info.dt"}}
+          
+                {{ $cpuLoad := $system.Float "info.cpu" }}
+                {{ $cpuLoad1m := $system.Float "info.l1" }}
+                {{ $cpuLoad15m := $system.Float "info.l15" }}
+          
+                {{ $memoryUsedPercent := $system.Float "info.mp" }}
+          
+                {{ $rootUsedPercent := $system.Float "info.dp" }}
+          
+                {{ $hasStats := false }}
+                {{ $systemStats := "" }}
+          
+                {{ $memoryTotalGb := 0.0 }}
+                {{ $memoryUsedGb := 0.0 }}
+                {{ $swapTotalGb := 0.0 }} 
+                {{ $swapUsedGb := 0.0 }}
+                {{ $swapUsedPercent := 0.0 }}
+                {{ $rootTotalGb := 0.0 }}
+                {{ $rootUsedGb := 0.0 }}
+          
+                {{ if gt (len $systemStatItems) 0 }}
+                  {{ $hasStats = true }}
+                  {{ $systemStats = index $systemStatItems 0 }}
+          
+                  {{ $memoryTotalGb = $systemStats.Float "stats.m" }}
+                  {{ $memoryUsedGb = $systemStats.Float "stats.mu" }}
+          
+                  {{ $swapTotalGb = $systemStats.Float "stats.s" }}
+                  {{ $swapUsedGb = $systemStats.Float "stats.su" }}
+                  {{ $swapUsedPercent = mul (div $swapUsedGb $swapTotalGb) 100.0 }}
+          
+                  {{ $rootTotalGb = $systemStats.Float "stats.d" }}
+                  {{ $rootUsedGb = $systemStats.Float "stats.du" }}
+                {{ end }}
+          
+                <div class="server">
+                  <div class="server-info">
+                    <div class="server-details">
+                      <div class="server-name color-highlight size-h3">{{ $hostname }}</div>
+                      <div>
+                        {{ if eq $status "up" }}
+                          <span>{{ printf "%.1f" (mul $uptimeSec 0.000011574) }}d</span> uptime
+                        {{ else }}
+                          unreachable
+                        {{ end }}
+                      </div>
+                    </div>
+                    <div class="shrink-0"{{ if eq $status "up" }} data-popover-type="html" data-popover-margin="0.2rem" data-popover-max-width="400px"{{ end }}>
+                      {{- if eq $status "up" }}
+                      <div data-popover-html>
+                        <div class="flex">
+                          <div class="size-h5 text-compact">Kernel</div>
+                          <div class="value-separator"></div>
+                          <div class="color-highlight">{{ $system.String "info.k" }}</div>
+                        </div>
+                        <div class="flex">
+                          <div class="size-h5 text-compact">CPU</div>
+                          <div class="value-separator"></div>
+                          <div class="color-highlight">{{ $system.String "info.m" }}</div>
+                        </div>
+                      </div>
+                      {{- end }}
+                      <svg class="server-icon" stroke="var(--color-{{ if eq $status "up" }}positive{{ else }}negative{{ end }})" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M21.75 17.25v-.228a4.5 4.5 0 0 0-.12-1.03l-2.268-9.64a3.375 3.375 0 0 0-3.285-2.602H7.923a3.375 3.375 0 0 0-3.285 2.602l-2.268 9.64a4.5 4.5 0 0 0-.12 1.03v.228m19.5 0a3 3 0 0 1-3 3H5.25a3 3 0 0 1-3-3m19.5 0a3 3 0 0 0-3-3H5.25a3 3 0 0 0-3 3m16.5 0h.008v.008h-.008v-.008Zm-3 0h.008v.008h-.008v-.008Z" />
+                      </svg>
+                    </div>
+                  </div>
+          
+                  <div class="server-stats">
+                    <div class="flex-1">
+                      <div class="flex items-end size-h5">
+                        <div>CPU</div>
+                        {{- if ge $systemTemp 80.0 }}
+                        <svg class="server-spicy-cpu-icon" fill="var(--color-negative)" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" >
+                          <path fill-rule="evenodd" d="M8.074.945A4.993 4.993 0 0 0 6 5v.032c.004.6.114 1.176.311 1.709.16.428-.204.91-.61.7a5.023 5.023 0 0 1-1.868-1.677c-.202-.304-.648-.363-.848-.058a6 6 0 1 0 8.017-1.901l-.004-.007a4.98 4.98 0 0 1-2.18-2.574c-.116-.31-.477-.472-.744-.28Zm.78 6.178a3.001 3.001 0 1 1-3.473 4.341c-.205-.365.215-.694.62-.59a4.008 4.008 0 0 0 1.873.03c.288-.065.413-.386.321-.666A3.997 3.997 0 0 1 8 8.999c0-.585.126-1.14.351-1.641a.42.42 0 0 1 .503-.235Z" clip-rule="evenodd" />
+                        </svg>
+                        {{- end }}
+                        <div class="color-highlight margin-left-auto text-very-compact">{{ $cpuLoad }} <span class="color-base">%</span></div>
+                      </div>
+                      <div data-popover-type="html">
+                        <div data-popover-html>
+                          <div class="flex">
+                            <div class="size-h5">1M AVG</div>
+                            <div class="value-separator"></div>
+                            <div class="color-highlight text-very-compact">{{ printf "%.1f" $cpuLoad1m }} <span class="color-base size-h5">%</span></div>
+                          </div>
+                          <div class="flex margin-top-3">
+                            <div class="size-h5">15M AVG</div>
+                            <div class="value-separator"></div>
+                            <div class="color-highlight text-very-compact">{{ printf "%.1f" $cpuLoad15m }} <span class="color-base size-h5">%</span></div>
+                          </div>
+                          <div class="flex margin-top-3">
+                            <div class="size-h5">TEMP C</div>
+                            <div class="value-separator"></div>
+                            <div class="color-highlight text-very-compact">{{ printf "%.1f" $systemTemp }} <span class="color-base size-h5">°</span></div>
+                          </div>
+                        </div>
+          
+                        <div class="progress-bar progress-bar-combined">
+                          <div class="progress-value{{ if ge $cpuLoad1m 85.0 }} progress-value-notice{{ end }}" style="--percent: {{ $cpuLoad1m }}"></div>
+                          <div class="progress-value{{ if ge $cpuLoad15m 85.0 }} progress-value-notice{{ end }}" style="--percent: {{ $cpuLoad15m }}"></div>
+                        </div>
+                      </div>
+                    </div>
+          
+                    <div class="flex-1">
+                      <div class="flex justify-between items-end size-h5">
+                        <div>RAM</div>
+                        <div class="color-highlight text-very-compact">{{ $memoryUsedPercent }} <span class="color-base">%</span></div>
+                      </div>
+                      <div data-popover-type="html">
+                        {{- if $hasStats }}
+                        <div data-popover-html>
+                          <div class="flex">
+                            <div class="size-h5">RAM</div>
+                            <div class="value-separator"></div>
+                            <div class="color-highlight text-very-compact">
+                              {{ template "formatGigabytes" $memoryUsedGb }} <span class="color-base size-h5">/</span> {{ template "formatGigabytes" $memoryTotalGb }}
+                            </div>
+                          </div> 
+                          {{- if gt $swapTotalGb 0.0 }}
+                          <div class="flex margin-top-3">
+                            <div class="size-h5">SWAP</div>
+                            <div class="value-separator"></div>
+                            <div class="color-highlight text-very-compact">
+                              {{ template "formatGigabytes" $swapUsedGb }} <span class="color-base size-h5">/</span> {{ template "formatGigabytes" $swapTotalGb }}
+                            </div>
+                          </div>
+                          {{- end }}
+                        </div>
+                        {{- end }}
+                        <div class="progress-bar progress-bar-combined">
+                          <div class="progress-value{{ if ge $memoryUsedPercent 85.0 }} progress-value-notice{{ end }}" style="--percent: {{ $memoryUsedPercent }}"></div>
+                          {{- if gt $swapTotalGb 0.0 }}
+                          <div class="progress-value{{ if ge $swapUsedPercent 85.0 }} progress-value-notice{{ end }}" style="--percent: {{ $swapUsedPercent }}"></div>
+                          {{- end }}
+                        </div>
+                      </div>
+                    </div>
+          
+                    <div class="flex-1">
+                      <div class="flex justify-between items-end size-h5">
+                        <div>DISK</div>
+                        <div class="color-highlight text-very-compact">{{ $rootUsedPercent }} <span class="color-base">%</span></div>
+                      </div>
+                      <div data-popover-type="html">
+                        {{- if $hasStats }}
+                        <div data-popover-html>
+                          <ul class="list list-gap-2">
+                            <li class="flex">
+                              <div class="size-h5">/</div>
+                              <div class="value-separator"></div>
+                              <div class="color-highlight text-very-compact">
+                                {{ template "formatGigabytes" $rootUsedGb }} <span class="color-base size-h5">/</span> {{ template "formatGigabytes" $rootTotalGb }}
+                              </div>
+                            </li>
+                              {{ range $key, $efs := ($systemStats.Get "stats.efs").Map }}
+                                <li class="flex">
+                                  <div class="size-h5">{{ $key }}</div>
+                                  <div class="value-separator"></div>
+                                  <div class="color-highlight text-very-compact">
+                                    {{ template "formatGigabytes" (($efs.Get "du").Float) }} <span class="color-base size-h5">/</span> {{ template "formatGigabytes" (($efs.Get "d").Float) }}
+                                  </div>
+                                </li>
+                              {{ end }}
+                          </ul>
+                        </div>
+                        {{- end }}
+                        <div class="progress-bar progress-bar-combined">
+                          <div class="progress-value{{ if ge $rootUsedPercent 85.0 }} progress-value-notice{{ end }}" style="--percent: {{ $rootUsedPercent }}"></div>
+                          {{ range $key, $efs := ($system.Get "info.efs").Map }}
+                            {{ $percent := $efs.Float }}
+                            <div class="progress-value{{ if ge $percent 85.0 }} progress-value-notice{{ end }}" style="--percent: {{ $percent }}"></div>
+                          {{ end }}
+                        </div>
+                      </div>
+                    </div>
+          
+                  </div>
+                </div>
+              {{ end }}
+            {{ end }}      
+        - type: bookmarks
+          groups:
+            - title: "Media"
+              links:
+                - title: Plex
+                  url: "https://app.plex.tv/desktop/#!"
+                  icon: "di:plex"
+                - title: tautulli
+                  url: "https://tautulli.daddylars.dk/"
+                  icon: "di:tautulli"                  
+                - title: Immich
+                  url: "https://immich.daddylars.dk/photos"
+                  icon: "di:immich"   # fallback icon; customize as needed
+                - title: Jellyseer
+                  url: "https://overpass.daddylars.dk"
+                  icon: "di:jellyfin"   # or use a custom asset like /assets/jellyseer.png
+                - title: Bazarr
+                  url: "https://bazarr.daddylars.dk/series"
+                  icon: "di:bazarr"  # or a custom icon at /assets/bazarr.png
+                - title: Radarr
+                  url: "https://radarr.daddylars.dk/"
+                  icon: "di:radarr"  # if available
+                - title: Sonarr
+                  url: "https://sonarr.daddylars.dk/"
+                  icon: "di:sonarr"  # if available
+                - title: Prowlarr
+                  url: "https://prowlarr.daddylars.dk/"
+                  icon: "di:prowlarr"  # if available
+                - title: sabnzbd
+                  url: "https://sabnzbd.daddylars.dk"
+                  icon: "di:sabnzbd"  # if available
+                - title: Usenetserver
+                  url: "https://www.usenetserver.com"
+                  icon: "di:jeedom"  # fallback icon
+                - title: tracerr
+                  url: "https://tracerr.daddylars.dk/"
+                  icon: "di:Tracearr"  # fallback icon         
+                - title: profilarr
+                  url: "https://profilarr.daddylars.dk/"
+                  icon: "di:profilarr"  # fallback icon                                   
+                  
+            - title: "Infrastructure"
+              links:
+                - title: Nginx Proxy Manager
+                  url: "http://192.168.0.238:81/nginx/proxy"
+                  icon: "di:nginx"
+                - title: Grafana
+                  url: "https://grafanaotel.daddylars.dk/dashboards"
+                  icon: "di:grafana"
+                - title: Grafana GIT
+                  url: "https://grafana.daddylars.dk/dashboards"
+                  icon: "di:grafana"                  
+                - title: InfluxDB
+                  url: "https://influxdb.daddylars.dk"
+                  icon: "di:influxdb"
+                - title: VSCode
+                  url: "https://code.daddylars.dk/login"
+                  icon: "di:vscode"
+                - title: Adguard
+                  url: "https://adguard.daddylars.dk"
+                  icon: "di:adguard-home"
+                - title: Prometheus
+                  url: "http://192.168.0.85:9092"
+                  icon: "di:prometheus"
+                - title: Pinchflat
+                  url: "https://pinchflat.daddylars.dk/"
+                  icon: "di:youtube"  # custom asset example
+            - title: "Systems & Virtualization"
+              links:
+                - title: Openwrt
+                  url: "https://openwrt.daddylars.dk/cgi-bin/luci/"
+                  icon: "di:openwrt"              
+                - title: Proxmox
+                  url: "https://proxmox.daddylars.dk/"
+                  icon: "di:proxmox"
+                - title: Proxmox backup server
+                  url: "https://proxmox-backup.daddylars.dk"
+                  icon: "di:proxmox"                  
+                - title: TrueNAS
+                  url: "https://truenas.daddylars.dk/ui/signin"
+                  icon: "di:truenas"              
+                - title: Wireguard VPN
+                  url: "http://192.168.0.238:51821/"
+                  icon: "di:wireguard"
+                - title: Kibana
+                  url: "https://kibana.daddylars.dk/"
+                  icon: "di:elasticsearch"           
+                - title: Zabbix
+                  url: "http://192.168.0.29/zabbix"
+                  icon: "di:zabbix"                               
+            - title: "Automation & Monitoring"
+              links:
+                - title: Homeassistant
+                  url: "http://192.168.0.161:8123/2024-valby/test"
+                  icon: "di:home-assistant-alt"
+                - title: Uptime Kuma
+                  url: "https://oppetid.daddylars.dk/dashboard"
+                  icon: "di:uptime-kuma"
+                - title: Komodo
+                  url: "https://komodo.daddylars.dk"
+                  icon: "di:komodo"    
+                - title: beszel
+                  url: "https://berzel.daddylars.dk/"
+                  icon: "di:beszel"                    
+                - title: Gitea
+                  url: "https://gitea.daddylars.dk/"
+                  icon: "di:gitea"    
+                - title: netvisor
+                  url: "http://netvisor.daddylars.dk/"
+                  icon: "di:netvisor"          
+                - title: n8n
+                  url: "https://n8n.daddylars.dk/"
+                  icon: "di:n8n"                                     
+          
+        - type: custom-api
+          title: Steam Users
+          cache: 1h
+          # Combine both steamids separated by a comma
+          url: https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v0002/?key=68FD6593E6D7C1B0F2714D8753DB7735&steamids=76561198074416711,76561197997331127,76561198195257957,76561198067279990,76561199027854732,76561198082990110,76561198027286498
+          template: |
+            <div class="steam-user-stats" style="display: flex; flex-wrap: wrap; gap: 1em;">
+              {{ $players := .JSON.Array "response.players" }}
+              {{ if gt (len $players) 0 }}
+                {{ range $player := $players }}
+                  <div style="display: flex; align-items: flex-start; border: 1px solid var(--border-color); padding: 1em; border-radius: var(--border-radius);">
+                    <div style="flex-shrink: 0; margin-right: 1em; display: flex; flex-direction: column; align-items: center;">
+                      <a href="{{ $player.String "profileurl" }}">
+                        <img src="{{ $player.String "avatarmedium" }}" alt="Avatar" style="border-radius: var(--border-radius);">
+                      </a>
+                    </div>
+                    <div>
+                      <h2 class="size-h3 color-primary">{{ $player.String "personaname" }}</h2>
+                      <p>Status: 
+                        {{ $status := $player.Int "personastate" }}
+                        {{ if eq $status 0 }}<span class="color-negative">Offline</span>{{ end }}
+                        {{ if eq $status 1 }}<span class="color-positive">Online</span>{{ end }}
+                        {{ if eq $status 2 }}<span class="color-highlight">Busy</span>{{ end }}
+                        {{ if eq $status 3 }}<span class="color-subdue">Away</span>{{ end }}
+                        {{ if eq $status 4 }}<span class="color-subdue">Snooze</span>{{ end }}
+                        {{ if eq $status 5 }}<span class="color-primary">Looking to trade</span>{{ end }}
+                        {{ if eq $status 6 }}<span class="color-primary">Looking to play</span>{{ end }}
+                      </p>
+                      <p>Last Logoff: <span class="color-subdue" data-dynamic-relative-time="{{ $player.Int "lastlogoff" }}"></span></p>
+                      <p>Account Created: <span class="color-subdue" data-dynamic-relative-time="{{ $player.Int "timecreated" }}"></span></p>
+                      <p>Country: <span class="color-subdue">{{ $player.String "loccountrycode" }}</span></p>
+                    </div>
+                  </div>
+                {{ end }}
+              {{ else }}
+                <p class="color-negative">No player data found.</p>
+              {{ end }}
+            </div>
+
+
+
+        - type: custom-api
+          title: Recently Played Games
+          cache: 1h
+          url: http://api.steampowered.com/IPlayerService/GetRecentlyPlayedGames/v0001/?key=68FD6593E6D7C1B0F2714D8753DB7735&steamid=76561198074416711&format=json
+          template: |
+            <div>
+              {{ if eq .Response.StatusCode 200 }}
+                {{ $games := .JSON.Array "response.games" }}
+                {{ if gt (len $games) 0 }}
+                  <ul class="list list-gap-10 collapsible-container" data-collapse-after="5">
+                    {{ range $games }}
+                      <li style="display: flex; align-items: center;">
+                        <img src="http://media.steampowered.com/steamcommunity/public/images/apps/{{ .Int "appid" }}/{{ .String "img_icon_url" }}.jpg" alt="{{ .String "name" }}" style="width: 32px; border-radius: var(--border-radius); margin-right: 10px;">
+                        <div>
+                          <span class="size-base color-primary">{{ .String "name" }}</span><br>
+                          <span class="size-h5 color-subdue">
+                            Last 2 weeks: 
+                            {{ if gt (toFloat (.Int "playtime_2weeks")) 60.0 }}
+                              {{ printf "%.2f hrs" (div (toFloat (.Int "playtime_2weeks")) 60.0) }}
+                            {{ else }}
+                              {{ .Int "playtime_2weeks" }} mins
+                            {{ end }}
+                          </span>
+                        </div>
+                      </li>
+                    {{ end }}
+                  </ul>
+                {{ else }}
+                  <p class="color-negative">No recently played games found.</p>
+                {{ end }}
+              {{ else }}
+                <p class="color-negative">An unexpected error occurred. Please try again later.</p>
+              {{ end }}
+            </div> 
+
+        - type: custom-api
+          title: SABnzbd Status
+          cache: 30s
+          url: https://sabnzbd.daddylars.dk/api?output=json&apikey=0a313e77fb374f279f46a763d83e6c9e&mode=queue
+          headers:
+            Accept: application/json
+          template: |
+              <div class="p-2">
+                <div class="flex justify-between mb-2">
+                  <div class="flex-1">
+                    <div class="size-h6">SPEED</div>
+                    <div class="color-highlight size-h3">{{ if eq (.JSON.String "queue.status") "Downloading" }}{{ .JSON.String "queue.speed" }}B/s{{ else }}Paused{{ end }}</div>
+                  </div>
+                  <div class="flex-1">
+                    <div class="size-h6">TIME LEFT</div>
+                    <div class="color-highlight size-h3">{{ if eq (.JSON.String "queue.status") "Downloading" }}{{ .JSON.String "queue.timeleft" }}{{ else }}--:--:--{{ end }}</div>
+                  </div>
+                </div>
+                <div class="flex justify-between mb-2">
+                  <div class="flex-1">
+                    <div class="size-h6">QUEUE</div>
+                    <div class="color-highlight size-h3">{{ .JSON.Int "queue.noofslots" }} items</div>
+                  </div>
+                  <div class="flex-1">
+                    <div class="size-h6">SIZE</div>
+                    <div class="color-highlight size-h3">{{ .JSON.Float "queue.mb" | printf "%.1f" }}MB</div>
+                  </div>
+                </div>
+              </div>        
+        - type: custom-api
+          title: TrueNAS Pools
+          cache: 1m
+          template: |             
+            {{
+              $dataset := newRequest "http://192.168.0.238:8070/api/v2.0/pool/dataset"
+                | withHeader "Authorization" "Bearer 19-ArSAknZTYwLCdUWhlgxVxvcr7yalVpFdmVeIRuDIgoSXkgEbNfrRFhl0gWKoljrw"
+                | getResponse
+            }}
+            {{
+              $pool := newRequest "http://192.168.0.238:8070/api/v2.0/pool"
+                | withHeader "Authorization" "Bearer 19-ArSAknZTYwLCdUWhlgxVxvcr7yalVpFdmVeIRuDIgoSXkgEbNfrRFhl0gWKoljrw"
+                | getResponse
+            }}
+
+            {{ range $dataset.JSON.Array "" }}
+              {{ if not (findMatch "/" (.String "name")) }}
+
+                {{ $used := .Float "used.parsed" }}
+                {{ $available := .Float "available.parsed" }}
+                {{ $total := add $used $available }}
+
+                {{ $totalTb := div (div (div (div $total 1024) 1024) 1024) 1024 | printf "%.1f" }}
+
+                {{ $percent := mul (div $used $total) 100 | printf "%.1f" }}
+
+                {{ $searchString := printf "..#.#(name==\"%s\").healthy|0" (.String "name") }}
+                {{ $healthy := $pool.JSON.Bool $searchString }}
+
+                <div style="margin-bottom: 1rem;">
+                  <div class="color-highlight size-h3">
+                    {{ if $healthy }}
+                      <span style="display: inline-block; background-color: var(--color-positive); width: 12px; height: 12px; border-radius: 50%;"></span>
+                    {{ else }}
+                      <span style="display: inline-block; background-color: var(--color-negative); width: 12px; height: 12px; border-radius: 50%;"></span>
+                    {{ end }}
+                    <span>{{ .String "name" }}</span>
+                  </div>
+
+                  <div class="progress-bar progress-bar-combined" style="position: relative;">
+                    <div class="flex justify" style="position: absolute; width: 100%; justify-content: center;">
+                      <span>{{ .String "used.value" }} / {{ $totalTb }}T ({{ $percent }}%)</span>
+                    </div>
+                    <div class="progress-value" style="--percent: {{ $percent }}"></div>
+                  </div>
+                </div>
+
+              {{ end }}
+            {{ end }}
+
+
+        - type: custom-api
+          title: Proxmox-VE Stats
+          cache: 1m
+          url: https://192.168.0.215:8006/api2/json/cluster/resources
+          allow-insecure: true
+          headers:
+            Accept: application/json
+            Authorization: PVEAPIToken=root@pam!hlace=cfd62375-80d9-4007-b2ef-e7736b457490
+          template: |
+            <div class="flex flex-column gap-5">
+              <div class="flex justify-between text-center">
+                <div>
+                  {{ $nodes_online := len (.JSON.Array "data.#(type==\"node\")#|#(status==\"online\")#") }}
+                  {{ $nodes_total := len (.JSON.Array "data.#(type==\"node\")#") }}
+                  <div class="color-highlight size-h3">{{ $nodes_online }}/{{ $nodes_total }}</div>
+                  <div class="size-h5 uppercase">Node</div>
+                </div>
+                <div>
+                  {{ $lxc_running := len (.JSON.Array "data.#(type==\"lxc\")#|#(status==\"running\")#|#(template==0)#") }}
+                  {{ $lxc_total := len (.JSON.Array "data.#(type==\"lxc\")#|#(template==0)#") }}
+                  <div class="color-highlight size-h3">{{ $lxc_running }}/{{ $lxc_total }}</div>
+                  <div class="size-h5 uppercase">LXC</div>
+                </div>
+                <div>
+                  {{ $qemu_running := len (.JSON.Array "data.#(type==\"qemu\")#|#(status==\"running\")#|#(template==0)#") }}
+                  {{ $qemu_total := len (.JSON.Array "data.#(type==\"qemu\")#|#(template==0)#") }}
+                  <div class="color-highlight size-h3">{{ $qemu_running }}/{{ $qemu_total }}</div>
+                  <div class="size-h5 uppercase">VM</div>
+                </div>
+                <div>
+                    {{ $storage_available := len (.JSON.Array "data.#(type==\"storage\")#|#(status==\"available\")#") }}
+                    {{ $storage_total := len (.JSON.Array "data.#(type==\"storage\")#") }}
+                    <div class="color-highlight size-h3">{{ $storage_available }}/{{ $storage_total }}</div>
+                    <div class="size-h5 uppercase">Storage</div>
+                </div>
+              </div>
+            </div>
+       
+
+        - type: custom-api
+          title: Proxmox-VE Resources
+          cache: 1m
+          url: https://192.168.0.215:8006/api2/json/cluster/resources
+          allow-insecure: true
+          headers:
+            Accept: application/json
+            Authorization: PVEAPIToken=root@pam!hlace=cfd62375-80d9-4007-b2ef-e7736b457490
+          options:
+            # Enable or disable charts for RAM, CPU, and Disk usage
+            cpu_graph: true 
+            disk_graph: true
+            ram_graph: true
+          template: |
+            <style>
+              .proxmox-container { font-size: 0.9em; }
+              .resource-header, .resource-row { display: flex; border-collapse: collapse; align-items: center; gap: 10px; padding: 4px 0;}
+              .resource-row { text-transform: lowercase;}
+              .resource-header { text-transform: uppercase; font-size: 1em; font-weight: bold; color: var(--color-primary); border-bottom: 1px solid var(--color-primary); margin-bottom: 1px;}
+              .col { min-width: 0; margin-right: 15px; }
+              .col-item { flex: 1.5; color: var(--color-primary);}
+              .col-type { flex: 1; }
+              .col-ram { flex: 2; }
+              .col-cpu { flex: 2; }
+              .col-disk { flex: 2; }
+              .col-status { flex: 0.5; text-align: center; }
+              .server-type { padding: 2px 6px; border-radius: 4px; text-transform: lowercase; }
+              .stat-header { display: flex; justify-content: space-between; align-items: flex-end; font-size: 0.85em;}
+              .stat-percent { font-weight: 500;}
+              .status-indicator { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 4px;}
+              .indicator-positive { background-color: var(--color-positive); }
+              .indicator-negative { background-color: var(--color-negative); }
+            </style>
+            
+            {{ if eq .Response.StatusCode 200 }}
+              <div class="proxmox-container">
+                {{- $filteredResources := .JSON.Array "data.#(type!=\"node\" and type!=\"sdn\")#" -}}
+                {{- $sortedResources := sortByString "type" "asc" $filteredResources -}}
+                {{- $bytesInGB := toFloat 1073741824 -}}
+
+                <div class="resource-header">
+                  <div class="col col-item">ITEM</div>
+                  <div class="col col-type">TYPE</div>
+                  {{ if .Options.BoolOr "ram_graph" true }}<div class="col col-ram">RAM</div>{{ end }}
+                  {{ if .Options.BoolOr "cpu_graph" true }}<div class="col col-cpu">CPU</div>{{ end }}
+                  {{ if .Options.BoolOr "disk_graph" true }}<div class="col col-disk">DISK</div>{{ end }}
+                  <div class="col col-status">STATUS</div>
+                </div>
+
+                {{- range $sortedResources -}}
+                  {{- $type := .String "type" -}}
+                    {{ if and (ne $type "node") (ne $type "sdn") }}
+                      <div class="resource-row">
+                        
+                        <div class="col col-item" title="{{ if .Exists "name" }}{{ .String "name" }}{{ else }}{{ .String "storage" }}{{ end }}">
+                          {{ if .Exists "name" }}{{ .String "name" }}{{ else }}{{ .String "storage" }}{{ end }}
+                        </div>
+                      
+                        <div class="col col-type">
+                          <span class="server-type">{{ $type }}</span>
+                        </div>
+
+                        {{ if $.Options.BoolOr "ram_graph" true }}
+                          <div class="col col-ram">
+                            {{- if and (or (eq $type "qemu") (eq $type "lxc")) (gt (.Float "maxmem") 0.0) -}}
+                              <div data-popover-type="html">
+                                <div data-popover-html>Usage: {{ printf "%.1f" (div (.Float "mem") $bytesInGB) }}GB<br>Total: {{ printf "%.1f" (div (.Float "maxmem") $bytesInGB) }}GB</div>
+                                <div class="stat-header"><span class="stat-percent">{{ mul (div (.Float "mem") (.Float "maxmem")) 100 | toInt }}%</span></div>
+                                <div class="progress-bar"><div class="progress-value{{ if ge (mul (div (.Float "mem") (.Float "maxmem")) 100 | toInt) 80 }} progress-value-notice{{ end }}" style="--percent: {{ mul (div (.Float "mem") (.Float "maxmem")) 100 | toInt }}"></div></div>
+                              </div>
+                            {{- end -}}
+                          </div>
+                        {{ end }}
+
+                        {{ if $.Options.BoolOr "cpu_graph" true }}
+                          <div class="col col-cpu">
+                            {{- if and (or (eq $type "qemu") (eq $type "lxc")) -}}
+                              {{- $percentCPU := mul (.Float "cpu") 100 | toInt -}}
+                              <div data-popover-type="html">
+                                <div data-popover-html>Load: {{ $percentCPU }}%<br>Cores: {{ .Int "maxcpu" }}</div>
+                                <div class="stat-header"><span class="stat-percent">{{ $percentCPU }}%</span></div>
+                                <div class="progress-bar"><div class="progress-value{{ if ge $percentCPU 80 }} progress-value-notice{{ end }}" style="--percent: {{ $percentCPU }}"></div></div>
+                              </div>
+                            {{- end -}}
+                          </div>
+                        {{ end }}
+                        
+                        {{ if $.Options.BoolOr "disk_graph" true }}
+                          <div class="col col-disk">
+                            {{- if and (or (eq $type "lxc") (eq $type "storage")) (gt (.Float "maxdisk") 0.0) -}}
+                              <div data-popover-type="html">
+                                <div data-popover-html>Usage: {{ printf "%.1f" (div (.Float "disk") $bytesInGB) }}GB<br>Total: {{ printf "%.1f" (div (.Float "maxdisk") $bytesInGB) }}GB</div>
+                                <div class="stat-header"><span class="stat-percent">{{ mul (div (.Float "disk") (.Float "maxdisk")) 100 | toInt }}%</span></div>
+                                <div class="progress-bar"><div class="progress-value{{ if ge (mul (div (.Float "disk") (.Float "maxdisk")) 100 | toInt) 80 }} progress-value-notice{{ end }}" style="--percent: {{ mul (div (.Float "disk") (.Float "maxdisk")) 100 | toInt }}"></div></div>
+                              </div>
+                            {{- end -}}
+                          </div>
+                        {{ end }}
+
+                        <div class="col col-status">
+                          {{- $status := .String "status" -}}
+                          <span class="status-indicator {{ if or (eq $status "running") (eq $status "available") (eq $status "ok") (eq $status "online")}}indicator-positive{{ else }}indicator-negative{{ end }}"
+                                data-popover-type="text" data-popover-text="{{ $status }}">
+                          </span>
+                        </div>
+                      </div>
+                    {{ end }}
+                {{- end -}}
+              </div>
+            {{ else }}
+              <p>Failed: {{ .Response.Status }}</p>
+            {{ end }}
+
+        - type: custom-api
+          title: Media Server
+          cache: 5m
+          options:
+            media-server: "plex"
+            base-url: http://192.168.0.238:32400
+            api-key: QQDx87sYt9wQcWsGDwTs
+            small-column: false
+            compact: true
+            play-state: "indicator"
+            show-thumbnail: true
+            full-thumbnail: false
+            show-paused: true
+            show-progress-bar: true
+            show-progress-info: true
+            time-format: "15:04"
+          template: |
+            {{ $mediaServer := .Options.StringOr "media-server" "" }}
+            {{ $baseURL := .Options.StringOr "base-url" "" }}
+            {{ $apiKey := .Options.StringOr "api-key" "" }}
+
+            {{ define "errorMsg" }}
+              <div class="widget-error-header">
+                <div class="color-negative size-h3">ERROR</div>
+                <svg class="widget-error-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z"></path>
+                </svg>
+              </div>
+              <p class="break-all">{{ . }}</p>
+            {{ end }}
+
+            {{ if or
+              (eq $mediaServer "")
+              (eq $baseURL "")
+              (eq $apiKey "")
+            }}
+              {{ template "errorMsg" "Some required options are not set" }}
+            {{ else }}
+
+            {{ $isSmallColumn := .Options.BoolOr "small-column" false }}
+            {{ $isCompact := .Options.BoolOr "compact" true }}
+            {{ $playState := .Options.StringOr "play-state" "indicator" }}
+            {{ $showThumbnail := .Options.BoolOr "show-thumbnail" false }}
+            {{ $fullThumbnail := .Options.BoolOr "full-thumbnail" false }}
+            {{ $showPaused := .Options.BoolOr "show-paused" false }}
+            {{ $showProgressBar := .Options.BoolOr "show-progress-bar" false }}
+            {{ $showProgressInfo := .Options.BoolOr "show-progress-info" true }}
+            {{ $timeFormat := .Options.StringOr "time-format" "15:04" }}
+
+            {{ $userID := "" }}
+            {{ $sessionsRequestURL := "" }}
+            {{ $sessionsCall := "" }}
+            {{ $sessions := "" }}
+            {{ $activeSessions := 0 }}
+
+            {{ if eq $mediaServer "plex" }}
+              {{ $sessionsRequestURL = concat $baseURL "/status/sessions" }}
+              {{ $sessionsCall = newRequest $sessionsRequestURL
+                | withHeader "Accept" "application/json"
+                | withHeader "X-Plex-Token" $apiKey
+                | getResponse }}
+
+              {{ if $sessionsCall.JSON.Exists "MediaContainer" }}
+                {{ $sessions = $sessionsCall.JSON.Array "MediaContainer.Metadata" }}
+                {{ $activeSessions = len $sessions }}
+              {{ else }}
+                {{ template "errorMsg" (concat "Could not fetch " $mediaServer " API.") }}
+              {{ end }}
+
+            {{ else if eq $mediaServer "tautulli" }}
+              {{ $sessionsRequestURL = concat $baseURL "/api/v2" }}
+              {{ $sessionsCall = newRequest $sessionsRequestURL
+                | withParameter "apikey" $apiKey
+                | withParameter "cmd" "get_activity"
+                | withHeader "Accept" "application/json"
+                | getResponse }}
+
+              {{ if eq $sessionsCall.Response.StatusCode 200 }}
+                {{ $sessions = $sessionsCall.JSON.Array "response.data.sessions" }}
+                {{ $activeSessions = len $sessions }}
+              {{ else }}
+                {{ template "errorMsg" (concat "Could not fetch " $mediaServer " API.") }}
+              {{ end }}
+
+            {{ else if or (eq $mediaServer "jellyfin") (eq $mediaServer "emby") }}
+              {{ $sessionsRequestURL = concat $baseURL "/Sessions" }}
+              {{ $sessionsCall = newRequest $sessionsRequestURL
+                | withParameter "api_key" $apiKey
+                | withParameter "activeWithinSeconds" "30"
+                | withHeader "Accept" "application/json"
+                | getResponse }}
+
+              {{ if eq $sessionsCall.Response.StatusCode 200 }}
+                {{ $sessions = $sessionsCall.JSON.Array "" }}
+                {{ if eq $mediaServer "emby" }}
+                  {{ range $session := $sessions }}
+                    {{ if $session.Bool "PlayState.CanSeek" }}
+                      {{ $activeSessions = 1 }}
+                      {{ break }}
+                    {{ end }}
+                  {{ end }}
+                {{ else }}
+                  {{ $activeSessions = len $sessions }}
+                {{ end }}
+              {{ else }}
+                {{ template "errorMsg" (concat "Could not fetch " $mediaServer " API.") }}
+              {{ end }}
+            {{ end }}
+
+            {{ if and (eq $sessionsCall.Response.StatusCode 200) (eq $activeSessions 0) }}
+              <p>Nothing is playing right now.</p>
+            {{ else }}
+
+              <style>
+                .media-server-session-container--grid {
+                  display: grid;
+                  grid-template-columns: repeat(2, 1fr);
+                }
+                @media (max-width: 768px) {
+                  .media-server-session-container--grid {
+                    display: flex;
+                    flex-direction: column;
+                  }
+                }
+                .media-server-progress-container {
+                  height: 1rem;
+                  max-width: 32rem;
+                  border: 1px solid var(--color-text-base);
+                  border-radius: var(--border-radius);
+                  overflow: hidden;
+                }
+                .media-server-progress-bar {
+                  height: 100%;
+                  background: var(--color-primary);
+                  border-radius: 3px;
+                  transition: width 1s linear;
+                }
+                @keyframes progress-animation { to { width: 100%; } }
+              </style>
+
+              <div class="gap-10 {{ if $isSmallColumn }}flex flex-column{{ else }}media-server-session-container--grid{{ end }}">
+              {{ range $i, $session := $sessions }}
+                {{ $isClient := true }}
+                {{ $isPlaying := false }}
+                {{ $state := "playing" }}
+                {{ $isMovie := false }}
+                {{ $isShows := false }}
+                {{ $isMusic := false }}
+                {{ $userName := "" }}
+                {{ $title := "" }}
+                {{ $showTitle := "" }}
+                {{ $showSeason := "" }}
+                {{ $showEpisode := "" }}
+                {{ $artist := "" }}
+                {{ $albumTitle := "" }}
+                {{ $thumbURL := "" }}
+                {{ $now := now | formatTime "15:04:05" | parseLocalTime "15:04:05" }}
+                {{ $duration := 0 }}
+                {{ $offset := 0 }}
+                {{ $remainingSeconds := 0 }}
+
+                {{ if eq $mediaServer "plex" }}
+                  {{ $isPlaying = eq ($session.String "Player.state") "playing" }}
+                  {{ if not $isPlaying }}
+                    {{ $state = "paused"}}
+                  {{ end }}
+
+                  {{ $mediaType := $session.String "type" }}
+                  {{ $isMovie = eq $mediaType "movie" }}
+                  {{ $isShows = eq $mediaType "episode" }}
+                  {{ $isMusic = eq $mediaType "track" }}
+
+                  {{ $userName = $session.String "User.title" }}
+                  {{ $title = $session.String "title" }}
+                  {{ $showTitle = $session.String "grandparentTitle" }}
+                  {{ $showSeason = $session.String "parentIndex" }}
+                  {{ $showEpisode = $session.String "index" }}
+                  {{ $artist = $session.String "grandparentTitle" }}
+                  {{ $albumTitle = $session.String "parentTitle" }}
+
+                  {{ $thumbID := $session.String "thumb" }}
+                  {{ if or $isShows $isMusic }}
+                    {{ $thumbID = $session.String "parentThumb" }}
+                  {{ end }}
+                  {{ $thumbURL = concat $baseURL $thumbID "?X-Plex-Token=" $apiKey }}
+
+                  {{ $duration = $session.Float "duration" }}
+                  {{ $offset = $session.Float "viewOffset" }}
+                  {{ $remainingSeconds = div (sub $duration $offset) 1000 | toInt }}
+                {{ else if eq $mediaServer "tautulli" }}
+                  {{ $isPlaying = eq ($session.String "state") "playing" }}
+                  {{ if not $isPlaying }}
+                    {{ $state = "paused"}}
+                  {{ end }}
+
+                  {{ $mediaType := $session.String "media_type" }}
+                  {{ $isMovie = eq $mediaType "movie" }}
+                  {{ $isShows = eq $mediaType "episode" }}
+                  {{ $isMusic = eq $mediaType "track" }}
+
+                  {{ $userName = $session.String "user" }}
+                  {{ $title = $session.String "title" }}
+                  {{ $showTitle = $session.String "grandparent_title" }}
+                  {{ $showSeason = $session.String "parent_media_index" }}
+                  {{ $showEpisode = $session.String "media_index" }}
+                  {{ $artist = $session.String "grandparent_title" }}
+                  {{ $albumTitle = $session.String "parent_title" }}
+
+                  {{ $thumbID := $session.String "thumb" }}
+                  {{ if or $isShows $isMusic }}
+                    {{ $thumbID = $session.String "parent_thumb" }}
+                  {{ end }}
+                  {{ $thumbURL = concat $baseURL "/api/v2?apikey=" $apiKey "&cmd=pms_image_proxy&img=" $thumbID }}
+
+                  {{ $duration = $session.Float "duration" }}
+                  {{ $offset = $session.Float "view_offset" }}
+                  {{ $remainingSeconds = div (sub $duration $offset) 1000 | toInt }}
+                {{ else if or (eq $mediaServer "jellyfin") (eq $mediaServer "emby") }}
+                  {{ if eq $mediaServer "emby" }}
+                    {{ $isClient = $session.Bool "PlayState.CanSeek" }}
+                  {{ end }}
+                  {{ $isPlaying = and ($session.Exists "NowPlayingItem") (not ($session.Bool "PlayState.IsPaused")) }}
+                  {{ if not $isPlaying }}
+                    {{ $state = "paused"}}
+                  {{ end }}
+
+                  {{ $mediaType := $session.String "NowPlayingItem.Type" }}
+                  {{ $isMovie = eq $mediaType "Movie" }}
+                  {{ $isShows = eq $mediaType "Episode" }}
+                  {{ $isMusic = eq $mediaType "Audio" }}
+
+                  {{ $userName = $session.String "UserName" }}
+                  {{ $title = $session.String "NowPlayingItem.Name" }}
+                  {{ $showTitle = $session.String "NowPlayingItem.SeriesName" }}
+                  {{ $showSeason = $session.String "NowPlayingItem.ParentIndexNumber" }}
+                  {{ $showEpisode = $session.String "NowPlayingItem.IndexNumber" }}
+                  {{ $artist = $session.String "NowPlayingItem.AlbumArtist" }}
+                  {{ $albumTitle = $session.String "NowPlayingItem.Album" }}
+
+                  {{ $thumbID := $session.String "NowPlayingItem.Id" }}
+                  {{ if $isShows }}
+                    {{ $thumbID = $session.String "NowPlayingItem.ParentId" }}
+                  {{ end }}
+                  {{ $thumbURL = concat $baseURL "/Items/" $thumbID "/Images/Primary?api_key=" $apiKey }}
+
+                  {{ $duration = $session.Float "NowPlayingItem.RunTimeTicks" }}
+                  {{ $offset = $session.Float "PlayState.PositionTicks" }}
+                  {{ $remainingSeconds = div (sub $duration $offset) 10000000 | toInt }}
+                {{ end }}
+
+                {{ $progress := mul 100 (div $offset $duration) | toInt }}
+                {{ $endTime := $now.Add (duration (printf "%ds" $remainingSeconds)) | formatTime $timeFormat }}
+
+                {{ $showInfoFormat := concat "Season " $showSeason " Episode " $showEpisode}}
+                {{ if $isCompact }}
+                  {{ $showInfoFormat = concat "S" $showSeason "E" $showEpisode}}
+                {{ end }}
+
+                {{ if and $isClient (or $isPlaying $showPaused) }}
+                <div class="card gap-5">
+                  <div class="flex items-center gap-10 size-h3">
+                    <span class="color-primary">{{ $userName }}</span>
+                    {{ if eq $playState "text" }}
+                      <span {{ if $isPlaying }}class="color-primary"{{ end }}>
+                        [{{ $state }}]
+                      </span>
+                    {{ else if eq $playState "indicator" }}
+                      <style>
+                        .media-server-indicator {
+                          height: .7rem;
+                          width: .7rem;
+                          border-radius: 100%;
+                          {{ if $isPlaying }}
+                            animation: pulse 5s infinite;
+                            background: var(--color-primary);
+                          {{ else }}
+                            background: var(--color-text-base-muted);
+                          {{ end }}
+                        }
+                        @keyframes pulse {
+                          0% { box-shadow: 0 0 0 0 var(--color-text-base); }
+                          40% { box-shadow: 0 0 0 4px transparent; }
+                          100% { box-shadow: 0 0 0 4px transparent; }
+                        }
+                      </style>
+                      <div class="media-server-indicator"></div>
+                    {{ end }}
+                  </div>
+
+                  <hr class="margin-bottom-5" />
+
+                  <div class="flex items-center gap-10" style="align-items: stretch;">
+                    {{ if $showThumbnail }}
+                      <img src="{{ $thumbURL | safeURL }}"
+                        alt="{{ $title }} thumbnail"
+                        class="shrink-0"
+                        loading="lazy"
+                        style="
+                          max-width: 7.5rem;
+                          border: 2px solid var(--color-primary);
+                          border-radius: var(--border-radius);
+                          object-fit: cover;
+                          {{ if and $isCompact (not $fullThumbnail) }} aspect-ratio: 1; {{ end }} "
+                      />
+                    {{ end }}
+                    <ul class="flex flex-column grow justify-evenly" style="width: 0;">
+                      {{ if $isCompact }}
+                        {{ if $isShows }}
+                          <ul class="list-horizontal-text flex-nowrap">
+                            <li class="shrink-0">{{ concat "S" $showSeason "E" $showEpisode }}</li>
+                            <li class="text-truncate">{{ $showTitle }}</li>
+                          </ul>
+                        {{ else if $isMusic }}
+                          <ul class="list-horizontal-text flex-nowrap">
+                            <li class="shrink-0">{{ $artist }}</li>
+                            <li class="text-truncate">{{ $albumTitle }}</li>
+                          </ul>
+                        {{ end }}
+                        <li class="text-truncate">{{ $title }}</li>
+                      {{ else }}
+                        {{ if $isShows }}
+                          <li>{{ $showTitle }}</li>
+                          <li>{{ concat "S" $showSeason "E" $showEpisode }}</li>
+                        {{ else if $isMusic }}
+                          <li>{{ $artist }}</li>
+                          <li>{{ $albumTitle }}</li>
+                        {{ end }}
+                        <li>{{ $title }}</li>
+                      {{ end }}
+
+                      <li>
+                        {{ if and $isPlaying $showProgressBar }}
+                          <div class="flex gap-10 items-center">
+                            <div class="media-server-progress-container grow">
+                              <div
+                                class ="media-server-progress-bar"
+                                data-progress="{{ $progress }}"
+                                data-remaining="{{ $remainingSeconds }}"
+                                style="
+                                  width: {{ $progress }}%;
+                                  animation: progress-animation {{ $remainingSeconds }}s linear forwards;"
+                              >
+                              </div>
+                            </div>
+                            {{ if $showProgressInfo }}
+                              <p>
+                                {{ if and (not $isCompact) (not $isSmallColumn) }}
+                                  ends at 
+                                {{ end }}
+                                {{ $endTime }}
+                              </p>
+                            {{ end }}
+                          </div>
+                        {{ end }}
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+                {{ end }}
+              {{ end }}
+            </div>
+            {{ end }}
+            {{ end }}
+
+        - type: custom-api
+          title: Media Server History
+          frameless: true
+          cache: 5m
+          options:
+            media-server: "plex"
+            base-url: http://192.168.0.238:32400
+            api-key: QQDx87sYt9wQcWsGDwTs
+            # user-name: "yourUserName" # for Jellyfin/Emby
+            history-length: "10"
+            small-column: false
+            compact: false
+            show-thumbnail: true
+            thumbnail-aspect-ratio: "default"
+            show-user: true
+            time-absolute: false
+            time-format: "Jan 02 15:04"
+          template: |
+            {{ $mediaServer := .Options.StringOr "media-server" "" }}
+            {{ $baseURL := .Options.StringOr "base-url" "" }}
+            {{ $apiKey := .Options.StringOr "api-key" "" }}
+            {{ $userName := .Options.StringOr "user-name" "" }}
+
+            {{ define "errorMsg" }}
+              <div class="widget-error-header">
+                <div class="color-negative size-h3">ERROR</div>
+                <svg class="widget-error-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126ZM12 15.75h.007v.008H12v-.008Z"></path>
+                </svg>
+              </div>
+              <p class="break-all">{{ . }}</p>
+            {{ end }}
+
+            {{ if or
+              (eq $mediaServer "")
+              (eq $baseURL "")
+              (eq $apiKey "")
+              (and (eq $mediaServer "jellyfin") (eq $userName ""))
+            }}
+              {{ template "errorMsg" "Some required options are not set" }}
+            {{ else }}
+
+            {{ $historyLength := .Options.StringOr "history-length" "10" }}
+            {{ $mediaTypes := .Options.StringOr "media-types" "" }}
+            {{ if eq $mediaServer "tautulli" }}
+              {{ $mediaTypes = .Options.StringOr "media-types" "movie,episode,track" }}
+            {{ else if or (eq $mediaServer "jellyfin") (eq $mediaServer "emby") }}
+              {{ $mediaTypes = .Options.StringOr "media-types" "Movie,Episode,Audio" }}
+            {{ end }}
+            {{ $isSmallColumn := .Options.BoolOr "small-column" false }}
+            {{ $isCompact := .Options.BoolOr "compact" true }}
+            {{ $showThumbnail := .Options.BoolOr "show-thumbnail" false }}
+            {{ $thumbAspectRatio := .Options.StringOr "thumbnail-aspect-ratio" "" }}
+            {{ $showUser := .Options.BoolOr "show-user" true }}
+            {{ $timeAbsolute := .Options.BoolOr "time-absolute" false }}
+            {{ $timeFormat := .Options.StringOr "time-format" "Jan 02 15:04" }}
+
+            {{ $userID := "" }}
+            {{ $historyRequestURL := "" }}
+            {{ $usersRequestURL := "" }}
+            {{ $historyCall := "" }}
+            {{ $usersCall := "" }}
+            {{ $history := "" }}
+            {{ $users := "" }}
+
+            {{ if eq $mediaServer "plex" }}
+              {{ $historyRequestURL = concat $baseURL "/status/sessions/history/all" }}
+              {{ $historyCall = newRequest $historyRequestURL
+                | withParameter "limit" $historyLength
+                | withParameter "sort" "viewedAt:desc"
+                | withHeader "Accept" "application/json"
+                | withHeader "X-Plex-Token" $apiKey
+                | getResponse }}
+
+              {{ if $historyCall.JSON.Exists "MediaContainer" }}
+                {{ $history = $historyCall.JSON.Array "MediaContainer.Metadata" }}
+              {{ else }}
+                {{ template "errorMsg" (concat "Could not fetch " $mediaServer " API.") }}
+              {{ end }}
+
+              {{ $usersRequestURL = concat $baseURL "/accounts" }}
+              {{ $usersCall = newRequest $usersRequestURL
+                | withHeader "Accept" "application/json"
+                | withHeader "X-Plex-Token" $apiKey
+                | getResponse }}
+              {{ $users = $usersCall.JSON.Array "MediaContainer.Account" }}
+
+            {{ else if eq $mediaServer "tautulli" }}
+              {{ $historyRequestURL = concat $baseURL "/api/v2" }}
+              {{ $historyCall = newRequest $historyRequestURL
+                | withParameter "apikey" $apiKey
+                | withParameter "cmd" "get_history"
+                | withParameter "length" $historyLength
+                | withParameter "media_type" $mediaTypes
+                | withHeader "Accept" "application/json"
+                | getResponse }}
+
+              {{ if eq $historyCall.Response.StatusCode 200 }}
+                {{ $history = $historyCall.JSON.Array "response.data.data" }}
+              {{ else }}
+                {{ template "errorMsg" (concat "Could not fetch " $mediaServer " API.") }}
+              {{ end }}
+
+            {{ else if or (eq $mediaServer "jellyfin") (eq $mediaServer "emby") }}
+              {{ $usersRequestURL = concat $baseURL "/Users" }}
+              {{ $usersCall = newRequest $usersRequestURL
+                | withParameter "api_key" $apiKey
+                | withHeader "Accept" "application/json"
+                | getResponse }}
+
+              {{ $usersList := $usersCall.JSON.Array "" }}
+              {{ range $i, $user := $usersList }}
+                {{ if eq ($user.String "Name") $userName }}
+                  {{ $userID = $user.String "Id" }}
+                  {{ break }}
+                {{ end }}
+              {{ end }}
+              {{ if eq $userID "" }}
+                {{ template "errorMsg" (concat "User '" $userName "' not found.") }}
+              {{ end }}
+
+              {{ $historyRequestURL = concat $baseURL "/Users/" $userID "/Items" }}
+              {{ $historyCall = newRequest $historyRequestURL
+                | withParameter "api_key" $apiKey
+                | withParameter "Limit" $historyLength
+                | withParameter "IncludeItemTypes" $mediaTypes
+                | withParameter "Recursive" "true"
+                | withParameter "isPlayed" "true"
+                | withParameter "sortBy" "DatePlayed"
+                | withParameter "sortOrder" "Descending"
+                | withParameter "Fields" "UserDataLastPlayedDate"
+                | withHeader "Accept" "application/json"
+                | getResponse }}
+
+              {{ $history = $historyCall.JSON.Array "Items" }}
+            {{ end }}
+
+            {{ if and (eq $historyCall.Response.StatusCode 200) (eq (len $history) 0) }}
+              <p>Nothing has been played. Start streaming something!</p>
+            {{ else }}
+              <div class="carousel-container show-right-cutoff">
+                <div class="cards-horizontal carousel-items-container">
+                  {{ range $n, $item := $history }}
+                    {{ $mediaType := "" }}
+                    {{ $isMovie := false }}
+                    {{ $isShows := false }}
+                    {{ $isMusic := false }}
+                    {{ $title := "" }}
+                    {{ $showTitle := "" }}
+                    {{ $showSeason := "" }}
+                    {{ $showEpisode := "" }}
+                    {{ $artist := "" }}
+                    {{ $albumTitle := "" }}
+                    {{ $thumbURL := "" }}
+                    {{ $playedAt := "" }}
+
+                    {{ if eq $mediaServer "plex" }}
+                      {{ $userID = $item.Int "accountID" }}
+                      {{ range $n, $u := $users }}
+                        {{ if eq $userID ($u.Int "id") }}
+                          {{ $userName = $u.String "name" }}
+                          {{ break }}
+                        {{ end }}
+                      {{ end }}
+
+                      {{ $mediaType = $item.String "type" }}
+                      {{ $isMovie = eq $mediaType "movie" }}
+                      {{ $isShows = eq $mediaType "episode" }}
+                      {{ $isMusic = eq $mediaType "track" }}
+
+                      {{ $title = $item.String "title" }}
+                      {{ if $isShows }}
+                        {{ $showTitle = $item.String "grandparentTitle" }}
+                        {{ $showSeason = $item.String "parentIndex" }}
+                        {{ $showEpisode = $item.String "index" }}
+                      {{ else if $isMusic }}
+                        {{ $artist = $item.String "grandparentTitle" }}
+                        {{ $albumTitle = $item.String "parentTitle" }}
+                      {{ end }}
+
+                      {{ $thumbID := $item.String "thumb" }}
+                      {{ if or $isShows $isMusic}}
+                        {{ $thumbID = $item.String "parentThumb" }}
+                      {{ end }}
+                      {{ $thumbURL = concat $baseURL $thumbID "?X-Plex-Token=" $apiKey }}
+
+                      {{ $time := $item.String "viewedAt" }}
+                      {{ if $timeAbsolute }}
+                        {{ $playedAt = $time | parseLocalTime "unix" | formatTime $timeFormat }}
+                      {{ else }}
+                        {{ $playedAt = $time | parseRelativeTime "unix" }}
+                      {{ end }}
+
+                    {{ else if eq $mediaServer "tautulli" }}
+                      {{ $userName = $item.String "user" }}
+                      {{ $mediaType = $item.String "media_type" }}
+                      {{ $isMovie = eq $mediaType "movie" }}
+                      {{ $isShows = eq $mediaType "episode" }}
+                      {{ $isMusic = eq $mediaType "track" }}
+
+                      {{ $title = $item.String "title" }}
+                      {{ if $isShows }}
+                        {{ $showTitle = $item.String "grandparent_title" }}
+                        {{ $showSeason = $item.String "parent_media_index" }}
+                        {{ $showEpisode = $item.String "media_index" }}
+                      {{ else if $isMusic }}
+                        {{ $artist = $item.String "grandparent_title" }}
+                        {{ $albumTitle = $item.String "parent_title" }}
+                      {{ end }}
+
+                      {{ $thumbID := $item.String "thumb" }}
+                      {{ $thumbURL = concat $baseURL "/api/v2?apikey=" $apiKey "&cmd=pms_image_proxy&img=" $thumbID }}
+
+                      {{ $time := $item.String "date" }}
+                      {{ if $timeAbsolute }}
+                        {{ $playedAt = $time | parseLocalTime "unix" | formatTime $timeFormat }}
+                      {{ else }}
+                        {{ $playedAt = $time | parseRelativeTime "unix" }}
+                      {{ end }}
+
+                    {{ else if or (eq $mediaServer "jellyfin") (eq $mediaServer "emby") }}
+                      {{ $mediaType = $item.String "Type" }}
+                      {{ $isMovie = eq $mediaType "Movie" }}
+                      {{ $isShows = eq $mediaType "Episode" }}
+                      {{ $isMusic = eq $mediaType "Audio" }}
+
+                      {{ $title = $item.String "Name" }}
+                      {{ if $isShows }}
+                        {{ $showTitle = $item.String "SeriesName" }}
+                        {{ $showSeason = $item.String "ParentIndexNumber" }}
+                        {{ $showEpisode = $item.String "IndexNumber" }}
+                      {{ else if $isMusic }}
+                        {{ $artist = $item.String "AlbumArtist" }}
+                        {{ $albumTitle = $item.String "Album" }}
+                      {{ end }}
+
+                      {{ $thumbID := $item.String "Id" }}
+                      {{ if $isShows }}
+                        {{ $thumbID  = $item.String "SeasonId" }}
+                      {{ end }}
+                      {{ $thumbURL = concat $baseURL "/Items/" $thumbID "/Images/Primary?api_key=" $apiKey }}
+
+                      {{ $time := $item.String "UserData.LastPlayedDate" }}
+                      {{ if $timeAbsolute }}
+                        {{ $playedAt = $time | parseLocalTime "rfc3339" | formatTime $timeFormat }}
+                      {{ else }}
+                        {{ $playedAt = $time | parseRelativeTime "rfc3339" }}
+                      {{ end }}
+                    {{ end }}
+
+                    {{ $showInfoFormat := concat "Season " $showSeason " Episode " $showEpisode}}
+                    {{ if $isCompact }}
+                      {{ $showInfoFormat = concat "S" $showSeason "E" $showEpisode}}
+                    {{ end }}
+
+                    <div class="card widget-content-frame">
+                      {{ if $showThumbnail }}
+                        <img src="{{ $thumbURL | safeURL }}"
+                          alt="{{ $title }} thumbnail"
+                          loading="lazy"
+                          class="media-server-thumbnail shrink-0"
+                          style="
+                            object-fit: cover;
+                            border-radius: var(--border-radius) var(--border-radius) 0 0;
+                            {{ if eq $thumbAspectRatio "square" }}
+                              aspect-ratio: 1;
+                            {{ else if eq $thumbAspectRatio "portrait" }}
+                              aspect-ratio: 3/4;
+                            {{ else if eq $thumbAspectRatio "landscape" }}
+                              aspect-ratio: 4/3;
+                            {{ else }}
+                              aspect-ratio: initial;
+                            {{ end }}
+                          "
+                        />
+                      {{ end }}
+
+                      <div class="grow padding-inline-widget margin-top-10 margin-bottom-10">
+                        <ul class="flex flex-column justify-evenly margin-bottom-3 {{if $isSmallColumn}}size-h6{{end}}" style="height: 100%;">
+                          {{ if $isCompact }}
+                            <ul class="list-horizontal-text flex-nowrap">
+                              {{ if $showUser }}
+                                <li class="color-primary text-truncate">{{ $userName }}</li>
+                              {{ end }}
+
+                              {{ if $timeAbsolute }}
+                                <li class="text-truncate">{{ $playedAt }}</li>
+                              {{ else }}
+                                <li class="shrink-0">
+                                  <span {{ $playedAt }}></span>
+                                  {{ if not $showUser }}
+                                    <span> ago</span>
+                                  {{ end }}
+                                </li>
+                              {{ end }}
+                            </ul>
+
+                            {{ if $isShows }}
+                              <ul class="list-horizontal-text flex-nowrap">
+                                <li class="text-truncate">{{ $showInfoFormat }}</li>
+                                <li class="text-truncate">{{ $showTitle }}</li>
+                              </ul>
+                            {{ else if $isMusic }}
+                              <ul class="list-horizontal-text flex-nowrap">
+                                <li class="text-truncate">{{ $artist }}</li>
+                                <li class="text-truncate">{{ $albumTitle }}</li>
+                              </ul>
+                            {{ end }}
+
+                            <li class="text-truncate">{{ $title }}</li>
+                          {{ else }}
+                            {{ if $showUser }}
+                              <li class="color-primary text-truncate">{{ $userName }}</li>
+                            {{ end }}
+
+                            {{ if $timeAbsolute }}
+                              <li class="text-truncate">{{ $playedAt }}</li>
+                            {{ else }}
+                              <li class="text-truncate">
+                                <span {{ $playedAt }}></span>
+                                <span> ago</span>
+                              </li>
+                            {{ end }}
+
+                            {{ if $isShows }}
+                              <li class="text-truncate">{{ $showTitle }}</li>
+                              <li class="text-truncate">{{ $showInfoFormat }}</li>
+                            {{ else if $isMusic }}
+                              <li class="text-truncate">{{ $artist }}</li>
+                              <li class="text-truncate">{{ $albumTitle }}</li>
+                            {{ end }}
+
+                            <li class="text-truncate">{{ $title }}</li>
+                          {{ end }}
+                        </ul>
+                      </div>
+                    </div>
+                  {{ end }}
+                </div>
+              </div>
+            {{ end }}
+            {{ end }}
+
+
+        - type: custom-api
+          title: Recently Added
+          cache: 5m
+          url: http://192.168.0.238:8182/api/v2?apikey=cee73ae4251049b2a711b911da843516&cmd=get_recently_added&count=10
+          options:
+            size: "small" 
+            collapse: 5
+          template: |
+            {{ $isLarge := eq (.Options.StringOr "size" "large") "large" }}
+            {{ $serverID := "0f90e143c9d5e2329ac96de7f63f77ff16ad8c64" }}
+            {{ $uniqueID := "recently_added" }}
+            {{ $collapse := .Options.IntOr "collapse" 5 }}
+            {{ $rows := .JSON.Array "response.data.recently_added" }}
+
+            {{ if $isLarge }}
+              <!-- Large View -->
+              <div style="display: flex; align-items: center; gap: 0.5rem;">
+                <!-- Left Arrow -->
+                <div id="scrollLeft-{{ $uniqueID }}" onclick='document.getElementById("scrollContainer-{{ $uniqueID }}").scrollBy({ left: -150, behavior: "smooth" })'
+                  style="flex: 0 0 2.5rem; height: 100px; display: flex; align-items: center; justify-content: center; background: var(--color-surface); cursor: pointer;">
+                  <span class="color-primary" style="font-size: 1.5rem; opacity: 0.7;">◀</span>
+                </div>
+
+                <!-- Scroll Content -->
+                <div id="scrollContainer-{{ $uniqueID }}"
+                  style="display: flex; overflow-x: auto; gap: 1rem; padding-block: 0.5rem; scroll-behavior: smooth; scrollbar-width: none; -ms-overflow-style: none;">
+                  {{ range $i, $v := $rows }}
+                    {{ $type := $v.String "media_type" }}
+                    {{ $isEpisode := eq $type "episode" }}
+                    {{ $isMovie := eq $type "movie" }}
+                    {{ $isSeason := eq $type "season" }}
+                    {{ $isShow := eq $type "show" }}
+                    {{ $ratingKey := $v.String "rating_key" }}
+                    {{ $lastWatch := printf "%d" ($v.Int "added_at") }}
+
+                    {{ $img := "" }}
+                    {{ $title := "" }}
+                    {{ $sub := "" }}
+
+                    {{ if $isEpisode }}
+                      {{ $img = $v.String "grandparent_thumb" }}
+                      {{ $title = $v.String "grandparent_title" }}
+                      {{ $sub = printf "S%d · E%d" ($v.Int "parent_media_index") ($v.Int "media_index") }}
+                    {{ else if $isMovie }}
+                      {{ $img = $v.String "thumb" }}
+                      {{ $title = $v.String "title" }}
+                      {{ $sub = printf "%d" ($v.Int "year") }}
+                    {{ else if $isSeason }}
+                      {{ $img = $v.String "parent_thumb" }}
+                      {{ $title = $v.String "parent_title" }}
+                      {{ $sub = $v.String "title" }}
+                    {{ else if $isShow }}
+                      {{ $img = $v.String "thumb" }}
+                      {{ $title = $v.String "title" }}
+                      {{ $sub = printf "%d" ($v.Int "year") }}
+                    {{ end }}
+
+                    <a href="https://app.plex.tv/desktop/#!/server/0f90e143c9d5e2329ac96de7f63f77ff16ad8c64/details?key=%2Flibrary%2Fmetadata%2F{{ $ratingKey }}" target="_blank"
+                      style="min-width: 160px; text-align: center; text-decoration: none;">
+                      <div style="max-height: 225px; overflow: hidden; border-radius: 6px;">
+                        <img src="https://tautulli.daddylars.dk/api/v2?apikey=cee73ae4251049b2a711b911da843516&cmd=pms_image_proxy&img={{ $img }}"
+                          alt="thumb" title="{{ $title }}"
+                          style="width: 100%; height: auto; object-fit: cover;" />
+                      </div>
+                      <div class="color-highlight" style="margin-top: 1rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;" title="{{ $title }}">
+                        {{ $title }}
+                      </div>
+                      <div class="color-highlight" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
+                        {{ $sub }}
+                      </div>
+                      <div class="color-primary" style="font-size: 0.9em;">
+                        <span {{ parseRelativeTime "unix" $lastWatch }}></span> ago
+                      </div>
+                    </a>
+                  {{ end }}
+                </div>
+
+                <!-- Right Arrow -->
+                <div id="scrollRight-{{ $uniqueID }}"
+                  onclick='document.getElementById("scrollContainer-{{ $uniqueID }}").scrollBy({ left: 150, behavior: "smooth" })'
+                  style="flex: 0 0 2.5rem; height: 100px; display: flex; align-items: center; justify-content: center; background: var(--color-surface); cursor: pointer;">
+                  <span class="color-primary" style="font-size: 1.5rem; opacity: 0.7;">▶</span>
+                </div>
+              </div>
+            {{ else }}
+              <!-- Small View -->
+              <ul class="list collapsible-container" data-collapse-after="{{ $collapse }}">
+                {{ range $i, $v := $rows }}
+                  {{ $type := $v.String "media_type" }}
+                  {{ $isEpisode := eq $type "episode" }}
+                  {{ $isMovie := eq $type "movie" }}
+                  {{ $isSeason := eq $type "season" }}
+                  {{ $isShow := eq $type "show" }}
+                  {{ $ratingKey := $v.String "rating_key" }}
+                  {{ $lastWatch := printf "%d" ($v.Int "added_at") }}
+
+                  {{ $img := "" }}
+                  {{ $title := "" }}
+                  {{ $sub := "" }}
+
+                  {{ if $isEpisode }}
+                    {{ $img = $v.String "grandparent_thumb" }}
+                    {{ $title = $v.String "grandparent_title" }}
+                    {{ $sub = printf "S%d · E%d" ($v.Int "parent_media_index") ($v.Int "media_index") }}
+                  {{ else if $isMovie }}
+                    {{ $img = $v.String "thumb" }}
+                    {{ $title = $v.String "title" }}
+                    {{ $sub = printf "%d" ($v.Int "year") }}
+                  {{ else if $isSeason }}
+                    {{ $img = $v.String "parent_thumb" }}
+                    {{ $title = $v.String "parent_title" }}
+                    {{ $sub = $v.String "title" }}
+                  {{ else if $isShow }}
+                    {{ $img = $v.String "thumb" }}
+                    {{ $title = $v.String "title" }}
+                    {{ $sub = printf "%d" ($v.Int "year") }}
+                  {{ end }}
+
+                  <li class="flex items-center gap-2" style="padding: 0.5rem 0; border-bottom: 1px solid var(--color-border);">
+                    <img src="https://tautulli.daddylars.dk/api/v2?apikey=cee73ae4251049b2a711b911da843516&cmd=pms_image_proxy&img={{ $img }}" 
+                      alt="thumb" style="width: 50px; margin-right: 1.5rem;" class="rounded w-10 h-10 object-cover" />
+                    <div class="min-width-0 grow">
+                      <div class="color-highlight" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;" title="{{ $title }}">
+                        {{ $title }}
+                      </div>
+                      <div class="color-highlight" style="overflow: hidden; white-space: nowrap; text-overflow: ellipsis;">
+                        {{ $sub }}
+                      </div>
+                      <div class="color-primary">
+                        <span {{ parseRelativeTime "unix" $lastWatch }}></span> ago
+                      </div>
+                    </div>
+                    <a href="https://app.plex.tv/desktop/#!/server/0f90e143c9d5e2329ac96de7f63f77ff16ad8c64/details?key=%2Flibrary%2Fmetadata%2F{{ $ratingKey }}" target="_blank"
+                      class="color-primary">▶</a>
+                  </li>
+                {{ end }}
+              </ul>
+            {{ end }}
+
+        - type: custom-api
+          title: Proxmox Backup Server
+          cache: 5m
+          allow-insecure: true
+          headers:
+            Accept: application/json
+            Authorization: PVEAPIToken=root@pam!hlace=cfd62375-80d9-4007-b2ef-e7736b457490   
+          options:
+            uptime-mode: duration  # relative | duration
+            collapse-after: 5
+          template: |
+            {{ $statusRes := newRequest "https://proxmox-backup.daddylars.dk/api2/json/nodes/localhost/status" | withHeader "Authorization" "PBSAPIToken=export@pbs!export:02ef29e6-9d2f-42fd-bdfc-befc43477651" | getResponse }}
+            {{ $datastoresRes := newRequest "https://proxmox-backup.daddylars.dk/api2/json/status/datastore-usage" | withHeader "Authorization" "PBSAPIToken=export@pbs!export:02ef29e6-9d2f-42fd-bdfc-befc43477651" | getResponse }}
+            {{ $tasksRes := newRequest "https://proxmox-backup.daddylars.dk/api2/json/nodes/localhost/tasks" | withHeader "Authorization" "PBSAPIToken=export@pbs!export:02ef29e6-9d2f-42fd-bdfc-befc43477651" | getResponse }}
+            {{ $pveVMs := newRequest "https://proxmox-backup.daddylars.dk/api2/json/cluster/resources?type=vm" | withHeader "Authorization" "PVEAPIToken=root@pam!hlace=cfd62375-80d9-4007-b2ef-e7736b457490" | getResponse }}
+            
+            {{ if eq $statusRes.Response.StatusCode 200 }}
+              {{ $data := $statusRes.JSON.Get "data" }}
+              {{ $cpuUsage := mul ($data.Float "cpu") 100.0 }}
+              {{ $memPercent := mul (div ($data.Float "memory.used") ($data.Float "memory.total")) 100.0 }}
+              {{ $rootPercent := mul (div ($data.Float "root.used") ($data.Float "root.total")) 100.0 }}
+              {{ $uptimeSec := $data.Float "uptime" }}
+              {{ $uptimeDays := div $uptimeSec 86400.0 }}
+              
+              <div class="pbs-container">
+                <style>
+                  .pbs-container { display: flex; flex-direction: column; gap: 0.75rem; }
+                  .pbs-server { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; background: var(--color-widget-background); border-radius: 0.5rem; border: 1px solid var(--color-separator); }
+                  .pbs-server-info { display: flex; justify-content: space-between; align-items: center; }
+                  .pbs-server-details { display: flex; flex-direction: column; gap: 0.25rem; }
+                  .pbs-server-name { font-weight: 700; font-size: 1.1em; color: var(--color-highlight); }
+                  .pbs-server-uptime { font-size: 0.85em; color: var(--color-text-subdue); }
+                  .pbs-server-icon { width: 2rem; height: 2rem; }
+                  .pbs-server-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; margin-top: 0.5rem; }
+                  .pbs-stat-box { display: flex; flex-direction: column; gap: 0.25rem; }
+                  .pbs-stat-header { display: flex; justify-content: space-between; align-items: center; font-size: 0.9em; }
+                  .pbs-stat-label { font-weight: 600; }
+                  .pbs-stat-value { color: var(--color-highlight); font-size: 0.85em; }
+                  .pbs-progress-bar { width: 100%; height: 4px; background: var(--color-separator); border-radius: 2px; overflow: hidden; }
+                  .pbs-progress-fill { height: 100%; transition: width 0.3s ease; }
+                  .usage-normal { background: var(--color-primary); }
+                  .usage-warning { background: #f59e0b; }
+                  .usage-critical { background: var(--color-negative); }
+                  .pbs-section { margin-top: 0.5rem; }
+                  .pbs-section-title { font-weight: 600; font-size: 0.95em; margin-bottom: 0.5rem; color: var(--color-text-subdue); }
+                  .pbs-datastores { display: flex; flex-direction: column; gap: 0.5rem; }
+                  .pbs-datastore { display: flex; justify-content: space-between; padding: 0.5rem; background: var(--color-widget-background); border-radius: 0.375rem; border: 1px solid var(--color-separator); font-size: 0.9em; }
+                  .pbs-ds-name { font-weight: 500; }
+                  .pbs-ds-usage { color: var(--color-text-subdue); font-size: 0.85em; }
+                  .pbs-backup-jobs { display: flex; flex-direction: column; gap: 0.5rem; }
+                  .pbs-backup-job { display: flex; align-items: center; justify-content: space-between; padding: 0.5rem; background: var(--color-widget-background); border-radius: 0.375rem; border: 1px solid var(--color-separator); }
+                  .pbs-job-name { font-weight: 500; font-size: 0.9em; flex: 1; }
+                  .pbs-job-status { display: flex; gap: 0.4rem; }
+                  .pbs-status-icon { font-size: 1.4em; font-weight: bold; line-height: 1; }
+                  .status-ok { color: var(--color-positive); }
+                  .status-error { color: var(--color-negative); }
+                </style>
+                <div class="pbs-server">
+                  <div class="pbs-server-info">
+                    <div class="pbs-server-details">
+                      <div class="pbs-server-name">Proxmox Backup Server</div>
+                      <div class="pbs-server-uptime">Uptime: {{ printf "%.0f" $uptimeDays }} days</div>
+                    </div>
+                    <svg class="pbs-server-icon" stroke="var(--color-positive)" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M21.75 17.25v-.228a4.5 4.5 0 0 0-.12-1.03l-2.268-9.64a3.375 3.375 0 0 0-3.285-2.602H7.923a3.375 3.375 0 0 0-3.285 2.602l-2.268 9.64a4.5 4.5 0 0 0-.12 1.03v.228m19.5 0a3 3 0 0 1-3 3H5.25a3 3 0 0 1-3-3m19.5 0a3 3 0 0 0-3-3H5.25a3 3 0 0 0-3 3m16.5 0h.008v.008h-.008v-.008Zm-3 0h.008v.008h-.008v-.008Z" />
+                    </svg>
+                  </div>
+                  
+                  <div class="pbs-server-stats">
+                    <div class="pbs-stat-box">
+                      <div class="pbs-stat-header">
+                        <span class="pbs-stat-label">CPU</span>
+                        <span class="pbs-stat-value">{{ printf "%.0f" $cpuUsage }}%</span>
+                      </div>
+                      <div class="pbs-progress-bar">
+                        <div class="pbs-progress-fill {{ if lt $cpuUsage 70.0 }}usage-normal{{ else if lt $cpuUsage 90.0 }}usage-warning{{ else }}usage-critical{{ end }}" style="width: {{ printf "%.0f" $cpuUsage }}%"></div>
+                      </div>
+                    </div>
+                    
+                    <div class="pbs-stat-box">
+                      <div class="pbs-stat-header">
+                        <span class="pbs-stat-label">RAM</span>
+                        <span class="pbs-stat-value">{{ printf "%.0f" $memPercent }}%</span>
+                      </div>
+                      <div class="pbs-progress-bar">
+                        <div class="pbs-progress-fill {{ if lt $memPercent 70.0 }}usage-normal{{ else if lt $memPercent 90.0 }}usage-warning{{ else }}usage-critical{{ end }}" style="width: {{ printf "%.0f" $memPercent }}%"></div>
+                      </div>
+                    </div>
+                    
+                    <div class="pbs-stat-box">
+                      <div class="pbs-stat-header">
+                        <span class="pbs-stat-label">DISK</span>
+                        <span class="pbs-stat-value">{{ printf "%.0f" $rootPercent }}%</span>
+                      </div>
+                      <div class="pbs-progress-bar">
+                        <div class="pbs-progress-fill {{ if lt $rootPercent 70.0 }}usage-normal{{ else if lt $rootPercent 90.0 }}usage-warning{{ else }}usage-critical{{ end }}" style="width: {{ printf "%.0f" $rootPercent }}%"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                
+                {{ if eq $datastoresRes.Response.StatusCode 200 }}
+                  <div class="pbs-section">
+                    <div class="pbs-section-title">Datastores</div>
+                    <div class="pbs-datastores">
+                      {{ range $datastoresRes.JSON.Array "data" }}
+                        {{ $dsName := .String "store" }}
+                        {{ $dsTotal := div (.Float "total") 1073741824.0 }}
+                        {{ $dsUsed := div (.Float "used") 1073741824.0 }}
+                        {{ $dsPercent := mul (div (.Float "used") (.Float "total")) 100.0 }}
+                        
+                        <div class="pbs-datastore">
+                          <div>
+                            <div class="pbs-ds-name">{{ $dsName }}</div>
+                            <div class="pbs-ds-usage">{{ printf "%.0f" $dsUsed }} / {{ printf "%.0f" $dsTotal }} GB ({{ printf "%.1f" $dsPercent }}%)</div>
+                          </div>
+                        </div>
+                      {{ end }}
+                    </div>
+                  </div>
+                {{ end }}
+                {{ if eq $tasksRes.Response.StatusCode 200 }}
+                  <div class="pbs-section">
+                    <div class="pbs-section-title">Backup Jobs (Last 3 Runs)</div>
+                    {{ $tasks := $tasksRes.JSON.Array "data" }}
+                    
+                    <div class="pbs-backup-jobs">
+                      {{/* Iterate through all backup tasks */}}
+                      {{ range $outerIdx, $outerTask := $tasks }}
+                        {{ if eq ($outerTask.String "worker_type") "backup" }}
+                          {{ $workerId := $outerTask.String "worker_id" }}
+                          
+                          {{/* Check if this worker_id was already processed */}}
+                          {{ $isFirstOccurrence := true }}
+                          {{ range $innerIdx, $innerTask := $tasks }}
+                            {{ if lt $innerIdx $outerIdx }}
+                              {{ if and (eq ($innerTask.String "worker_type") "backup") (eq ($innerTask.String "worker_id") $workerId) }}
+                                {{ $isFirstOccurrence = false }}
+                              {{ end }}
+                            {{ end }}
+                          {{ end }}
+                          
+                          {{/* Only render if this is the first occurrence */}}
+                          {{ if $isFirstOccurrence }}
+                            {{/* Display the worker_id as name (or try to match with VM name) */}}
+                            {{ $displayName := $workerId }}
+                            
+                            {{/* Try to extract VM ID from worker_id and find name */}}
+                            {{ if eq $pveVMs.Response.StatusCode 200 }}
+                              {{ range $pveVMs.JSON.Array "data" }}
+                                {{ $vmid := printf "%.0f" (.Float "vmid") }}
+                                {{/* Check if worker_id ends with this vmid */}}
+                                {{ if ge (len $workerId) (len $vmid) }}
+                                  {{ $endPart := slice $workerId (sub (len $workerId) (len $vmid)) }}
+                                  {{ if eq $endPart $vmid }}
+                                    {{ $displayName = .String "name" }}
+                                  {{ end }}
+                                {{ end }}
+                              {{ end }}
+                            {{ end }}
+                            
+                            {{/* Collect up to 3 backup statuses for this worker_id */}}
+                            {{ $count := 0 }}
+                            <div class="pbs-backup-job">
+                              <div class="pbs-job-name">{{ $displayName }}</div>
+                              <div class="pbs-job-status">
+                                {{ range $tasks }}
+                                  {{ if and (eq (.String "worker_type") "backup") (eq (.String "worker_id") $workerId) }}
+                                    {{ if lt $count 3 }}
+                                      {{ if eq (.String "status") "OK" }}
+                                        <span class="pbs-status-icon status-ok">✓</span>
+                                      {{ else }}
+                                        <span class="pbs-status-icon status-error">✗</span>
+                                      {{ end }}
+                                      {{ $count = add $count 1 }}
+                                    {{ end }}
+                                  {{ end }}
+                                {{ end }}
+                              </div>
+                            </div>
+                          {{ end }}
+                        {{ end }}
+                      {{ end }}
+                    </div>
+                  </div>
+                {{ end }}
+
+
+              </div>
+            {{ else }}
+              <div style="color: var(--color-negative); padding: 1rem;">
+                Failed to connect to PBS<br>
+                Status: {{ $statusRes.Response.StatusCode }}
+              </div>
+            {{ end }}            

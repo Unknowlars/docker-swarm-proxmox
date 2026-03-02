@@ -1,0 +1,26 @@
+---
+- name: Remove smoke test service
+  hosts: manager
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Read existing services
+      ansible.builtin.command:
+        argv:
+          - docker
+          - service
+          - ls
+          - --format
+          - "{{ '{{.Name}}' }}"
+      register: existing_services
+      changed_when: false
+
+    - name: Remove smoke service
+      ansible.builtin.command:
+        argv:
+          - docker
+          - service
+          - rm
+          - "{{ smoke_service_name }}"
+      when: smoke_service_name in existing_services.stdout_lines

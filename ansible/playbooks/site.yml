@@ -1,0 +1,6 @@
+---
+- import_playbook: install-docker.yml
+- import_playbook: bootstrap-swarm.yml
+- import_playbook: configure-glusterfs.yml
+- import_playbook: configure-swarm-network.yml
+- import_playbook: configure-alloy.yml

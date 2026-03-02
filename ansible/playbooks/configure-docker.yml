@@ -1,0 +1,104 @@
+---
+# Configures Docker daemon on all swarm nodes.
+#
+# What this playbook does:
+#   1. Disables IPv6 system-wide — prevents Docker from including [::1] in
+#      container resolv.conf files, which was causing DNS failures for non-root
+#      container users falling back to Go's IPv6 default resolver.
+#   2. Fixes /etc/resolv.conf symlink — Ubuntu's systemd-resolved points
+#      /etc/resolv.conf at the stub resolver (127.0.0.53, host-only). Docker
+#      inherits this and can't use it inside containers. The full resolver file
+#      contains real upstream IPs that Docker can safely pass to containers.
+#   3. Writes /etc/docker/daemon.json — sets logging, metrics, and explicit
+#      upstream DNS as a fallback (belt-and-suspenders after the symlink fix).
+
+- name: Configure Docker daemon
+  hosts: manager,workers
+  become: true
+
+  tasks:
+
+    # ── IPv6 ──────────────────────────────────────────────────────────────────
+    # Not using IPv6 on this homelab. Disabling it prevents Docker from
+    # advertising [::1] as a DNS server inside containers, which caused
+    # non-root processes (Loki UID 10001, Grafana UID 472, etc.) to hit
+    # "connection refused" when Go's resolver fell back to [::1]:53.
+
+    - name: Disable IPv6 via sysctl
+      ansible.builtin.sysctl:
+        name: "{{ item }}"
+        value: "1"
+        state: present
+        sysctl_set: true
+        reload: true
+      loop:
+        - net.ipv6.conf.all.disable_ipv6
+        - net.ipv6.conf.default.disable_ipv6
+        - net.ipv6.conf.lo.disable_ipv6
+
+    - name: Persist IPv6 disable across reboots
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-disable-ipv6.conf
+        mode: "0644"
+        content: |
+          net.ipv6.conf.all.disable_ipv6 = 1
+          net.ipv6.conf.default.disable_ipv6 = 1
+          net.ipv6.conf.lo.disable_ipv6 = 1
+
+    # ── resolv.conf ───────────────────────────────────────────────────────────
+    # Ubuntu systemd-resolved defaults to symlinking /etc/resolv.conf at the
+    # stub resolver (/run/systemd/resolve/stub-resolv.conf) which contains
+    # nameserver 127.0.0.53 — a loopback address only valid on the host.
+    # Docker detects this and tries to substitute 127.0.0.11, but if IPv6 is
+    # enabled it also includes ::1, causing the DNS failures we saw.
+    #
+    # The full resolver file (/run/systemd/resolve/resolv.conf) contains the
+    # actual upstream DNS IPs from your router/DHCP — real routable addresses
+    # Docker can safely inherit into containers.
+
+    - name: Point resolv.conf at systemd-resolved full resolver (not stub)
+      ansible.builtin.file:
+        src: /run/systemd/resolve/resolv.conf
+        dest: /etc/resolv.conf
+        state: link
+        force: true
+
+    # ── Docker daemon ─────────────────────────────────────────────────────────
+
+    - name: Ensure /etc/docker directory exists
+      ansible.builtin.file:
+        path: /etc/docker
+        state: directory
+        mode: "0755"
+
+    - name: Write /etc/docker/daemon.json
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        mode: "0644"
+        content: |
+          {
+            "dns": ["1.1.1.1", "8.8.8.8"],
+            "dns-search": [],
+            "metrics-addr": "0.0.0.0:9323",
+            "experimental": true,
+            "log-driver": "json-file",
+            "log-opts": {
+              "max-size": "10m",
+              "max-file": "3"
+            }
+          }
+      register: daemon_json
+
+    - name: Restart Docker if daemon.json changed
+      ansible.builtin.systemd:
+        name: docker
+        state: restarted
+        daemon_reload: true
+      when: daemon_json.changed
+
+    - name: Wait for Docker to come back
+      ansible.builtin.wait_for:
+        path: /var/run/docker.sock
+        state: present
+        timeout: 30
+      when: daemon_json.changed

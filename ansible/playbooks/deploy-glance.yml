@@ -1,0 +1,196 @@
+---
+- name: Deploy Glance Stack to Swarm
+  hosts: manager
+  become: true
+  gather_facts: true
+
+  vars:
+    stack_name: glance
+    glance_beszel_token: "{{ lookup('env', 'GLANCE_BESZEL_TOKEN') }}"
+
+  tasks:
+    - name: Check that GLANCE_BESZEL_TOKEN is set
+      ansible.builtin.fail:
+        msg: "GLANCE_BESZEL_TOKEN environment variable must be set"
+      when: not glance_beszel_token or glance_beszel_token | length == 0
+
+
+    - name: Create /mnt/swarm-shared/swarm if missing
+      ansible.builtin.file:
+        path: /mnt/swarm-shared/swarm/glance
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Create /mnt/swarm-shared/swarm if missing
+      ansible.builtin.file:
+        path: /mnt/swarm-shared/swarm/glance/config
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'        
+    - name: Create /mnt/swarm-shared/swarm if missing
+      ansible.builtin.file:
+        path: /mnt/swarm-shared/swarm/glance/assets
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'                
+
+    - name: Copy glance.yml to swarm directory
+      ansible.builtin.copy:
+        src: "../stacks/glance_config.j2"
+        dest: /mnt/swarm-shared/swarm/glance/config/glance.yml
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Copy glance.yml to swarm directory
+      ansible.builtin.copy:
+        src: "../stacks/user.css.j2"
+        dest: /mnt/swarm-shared/swarm/glance/assets/user.css
+        owner: root
+        group: root
+        mode: '0644'        
+
+    - name: Copy homelab.yml to swarm directory
+      ansible.builtin.copy:
+        src: "../stacks/homelab.yml.j2"
+        dest: /mnt/swarm-shared/swarm/glance/config/homelab.yml
+        owner: root
+        group: root
+        mode: '0644'      
+
+    - name: Check NFS server is reachable
+      ansible.builtin.command:
+        cmd: "showmount -e 192.168.0.238"
+      changed_when: false
+      failed_when: false
+      register: nfs_check
+
+    - name: Debug NFS check result
+      ansible.builtin.debug:
+        var: nfs_check.stdout
+      when: nfs_check.rc == 0
+
+    - name: Remove existing Glance volumes (clean slate)
+      ansible.builtin.command:
+        cmd: "docker volume rm glance_glance-config glance_glance-assets 2>/dev/null || true"
+      changed_when: false
+      failed_when: false
+
+    - name: Remove existing Glance stack if present
+      ansible.builtin.command:
+        cmd: "docker stack rm {{ stack_name }} || true"
+      changed_when: false
+
+    - name: Wait for stack removal
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: Create NFS volumes manually first (debug)
+      ansible.builtin.command:
+        cmd: >
+          docker volume create glance-config --
+          driver local --
+          type nfs --
+          o addr=192.168.0.238,rw,nfsvers=4,soft,timeo=300,retrans=3,proto=tcp --
+          device :/mnt/new_ssd/swarm/glance/config
+      changed_when: false
+      failed_when: false
+
+    - name: Create NFS assets volume manually
+      ansible.builtin.command:
+        cmd: >
+          docker volume create glance-assets --
+          driver local --
+          type nfs --
+          o addr=192.168.0.238,rw,nfsvers=4,soft,timeo=300,retrans=3,proto=tcp --
+          device :/mnt/new_ssd/swarm/glance/assets
+      changed_when: false
+      failed_when: false
+
+#    - name: Create default Glance config file on NFS mount
+#      ansible.builtin.copy:
+#        dest: /mnt/swarm-shared/swarm/glance/config/glance.yml
+#        src: "../stacks/glance.yml"
+#        mode: '0644'
+#      become: true
+#      become_user: root
+#      when: nfs_mount_point is defined
+
+#    - name: Copy homelab.yml config
+#      ansible.builtin.copy:
+#        dest: /mnt/swarm-shared/swarm/glance/config/homelab.yml
+#        src: "../stacks/homelab.yml"
+#        mode: '0644'
+ #     become: true
+ #     become_user: root
+ #     when: nfs_mount_point is defined
+
+ #   - name: Verify config files were created
+ #     ansible.builtin.command:
+ #       cmd: ls -la /mnt/swarm-shared/swarm/glance/config/
+ #     changed_when: false
+ #     when: nfs_mount_point is defined
+
+    - name: List volumes to verify
+      ansible.builtin.command:
+        cmd: docker volume ls
+      changed_when: false
+
+    - name: Inspect glance-config volume
+      ansible.builtin.command:
+        cmd: docker volume inspect glance-config
+      changed_when: false
+      failed_when: false
+
+    - name: Render stack template
+      ansible.builtin.template:
+        src: ../stacks/glance.yml.j2
+        dest: /tmp/glance-stack.yml
+        mode: '0600'
+      register: stack_file
+
+    - name: Deploy Glance stack
+      ansible.builtin.command:
+        cmd: "docker stack deploy -c /tmp/glance-stack.yml --with-registry-auth {{ stack_name }}"
+      register: stack_deploy
+      changed_when: false
+
+    - name: Show deployment result
+      ansible.builtin.debug:
+        msg: |
+          Glance stack deployed. 
+          Access at: http://{{ hostvars[groups['manager'][0]]['ansible_host'] }}:8080
+
+    - name: Show stack tasks
+      ansible.builtin.command:
+        cmd: "docker stack ps {{ stack_name }}"
+      changed_when: false
+
+    - name: Show service status
+      ansible.builtin.command:
+        cmd: "docker service ls"
+      changed_when: false
+
+    - name: Show stack tasks with details
+      ansible.builtin.command:
+        cmd: "docker service ps glance_glance --no-trunc"
+      changed_when: false
+
+    - name: Show service inspect
+      ansible.builtin.command:
+        cmd: "docker service inspect glance_glance --pretty"
+      changed_when: false
+
+    - name: Show service logs
+      ansible.builtin.command:
+        cmd: "docker service logs {{ stack_name }} --tail 50"
+      changed_when: false
+      failed_when: false
+
+    - name: Cleanup temp stack file
+      ansible.builtin.file:
+        path: /tmp/glance-stack.yml
+        state: absent

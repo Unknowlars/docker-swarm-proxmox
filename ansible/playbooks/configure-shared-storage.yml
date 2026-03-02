@@ -1,0 +1,80 @@
+---
+- name: Configure shared NFS storage on all swarm nodes
+  hosts: manager:workers
+  become: true
+  gather_facts: true
+
+  vars:
+    nfs_client_packages_by_os_family:
+      Debian:
+        - nfs-common
+      RedHat:
+        - nfs-utils
+      Suse:
+        - nfs-client
+
+  tasks:
+    - name: Validate NFS settings
+      ansible.builtin.assert:
+        that:
+          - nfs_server | trim != ""
+          - nfs_export_path | trim != ""
+          - nfs_mount_point | trim != ""
+        fail_msg: "nfs_server, nfs_export_path, and nfs_mount_point must be set"
+
+    - name: Set NFS source string
+      ansible.builtin.set_fact:
+        nfs_mount_source: "{{ nfs_server }}:{{ nfs_export_path }}"
+
+    - name: Install NFS client package
+      ansible.builtin.package:
+        name: "{{ nfs_client_packages_by_os_family.get(ansible_facts['os_family'], ['nfs-common']) }}"
+        state: present
+
+    - name: Ensure shared mount directory exists
+      ansible.builtin.file:
+        path: "{{ nfs_mount_point }}"
+        state: directory
+        mode: "0755"
+
+    - name: Persist NFS mount in fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: "^{{ nfs_server | regex_escape }}:{{ nfs_export_path | regex_escape }}\\s+{{ nfs_mount_point | regex_escape }}\\s+nfs\\s+"
+        line: "{{ nfs_mount_source }} {{ nfs_mount_point }} nfs {{ nfs_mount_options }} 0 0"
+        state: present
+      register: nfs_fstab_entry
+
+    - name: Check whether shared path is mounted
+      ansible.builtin.command:
+        argv:
+          - mountpoint
+          - -q
+          - "{{ nfs_mount_point }}"
+      register: nfs_mountpoint_check
+      changed_when: false
+      failed_when: false
+
+    - name: Mount shared path
+      ansible.builtin.command:
+        argv:
+          - mount
+          - "{{ nfs_mount_point }}"
+      when: nfs_mountpoint_check.rc != 0
+
+    - name: Remount shared path when mount options changed
+      ansible.builtin.command:
+        argv:
+          - mount
+          - -o
+          - remount
+          - "{{ nfs_mount_point }}"
+      when:
+        - nfs_mountpoint_check.rc == 0
+        - nfs_fstab_entry.changed
+
+    - name: Ensure default shared app data directory exists
+      ansible.builtin.file:
+        path: "{{ nfs_mount_point }}/docker-shared"
+        state: directory
+        mode: "0775"

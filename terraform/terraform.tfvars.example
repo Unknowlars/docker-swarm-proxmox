@@ -1,0 +1,59 @@
+# Proxmox API connection
+proxmox_endpoint         = "https://192.168.0.215:8006"
+proxmox_api_token_id     = "terraform@pve!swarm"
+proxmox_api_token_secret = "REPLACE_ME"
+proxmox_tls_insecure     = true
+
+# Proxmox placement
+proxmox_node_name = "pve"
+# Set ONE clone source: template_name OR template_vmid
+template_name     = "ubuntu-24.04-cloudinit-template"
+# template_vmid   = 9000
+storage_pool      = "local-lvm"
+network_bridge    = "vmbr0"
+
+# VM sizing
+vm_cores     = 2
+vm_memory_mb = 4096
+vm_disk_size = "32G"
+
+# Cloud-init and networking
+cloud_init_user    = "ubuntu"
+ssh_public_key_path = "/home/andreas/.ssh/id_ed25519.pub"
+bootstrap_ssh_private_key_path = "/home/andreas/.ssh/id_ed25519"
+ansible_account_username       = "ansible"
+ansible_public_key_path        = "/home/andreas/.ssh/homelab_ansible.pub"
+ansible_private_key_path       = "/home/andreas/.ssh/homelab_ansible"
+ansible_ssh_common_args        = "-o IdentitiesOnly=yes"
+bootstrap_ssh_common_args      = "-o IdentitiesOnly=yes"
+ansible_managed_sudo_nopasswd  = true
+network_cidr       = 24
+network_gateway    = "192.168.0.1"
+dns_server         = "192.168.0.117"
+search_domain      = "lan"
+
+# 1 manager + 2 workers, static IPs
+# Optional per-node overrides are supported: cores, memory_mb, disk_size
+swarm_nodes = {
+  swarm-mgr-1 = {
+    vmid      = 9101
+    ip        = "192.168.0.241"
+    role      = "manager"
+    memory_mb = 6144
+  }
+  swarm-wrk-1 = {
+    vmid = 9102
+    ip   = "192.168.0.242"
+    role = "worker"
+  }
+  swarm-wrk-2 = {
+    vmid = 9103
+    ip   = "192.168.0.243"
+    role = "worker"
+  }
+}
+
+# GlusterFS brick disk — dedicated second disk on each VM
+# Defaults to storage_pool if glusterfs_storage_pool is not set
+glusterfs_disk_size    = "50G"
+# glusterfs_storage_pool = "local-lvm"   # uncomment if different from storage_pool

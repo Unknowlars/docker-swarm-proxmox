@@ -1,0 +1,217 @@
+---
+# deploy-stack.yml
+#
+# Generic stack deployer. Works for any stack by convention:
+#
+#   ansible/stacks/<n>/
+#     stack.yml.j2          Docker Compose / Swarm stack template        (required)
+#     vars.yml              Stack-specific Ansible variables              (optional)
+#     config/<files>        Static files copied verbatim to GlusterFS    (optional)
+#     templates/<files>.j2  Ansible templates rendered to GlusterFS      (optional)
+#                           (.j2 extension is stripped from output name)
+#
+# Usage:
+#   ansible-playbook -i inventory/hosts.yml playbooks/deploy-stack.yml \
+#     -e stack_name=<n> [-e secret_key=value ...]
+#
+#   Or via Makefile:
+#   make deploy-stack STACK=<n>
+#
+# Secrets:
+#   Pass secrets as extra vars or env vars. Never put them in vars.yml.
+
+- name: Deploy stack {{ stack_name }} to Docker Swarm
+  hosts: manager
+  become: true
+  gather_facts: true
+
+  vars:
+    stack_dir: "{{ playbook_dir }}/../stacks/{{ stack_name }}"
+    stack_template: "{{ stack_dir }}/stack.yml.j2"
+    stack_vars_file: "{{ stack_dir }}/vars.yml"
+    stack_config_dir: "{{ stack_dir }}/config"
+    stack_templates_dir: "{{ stack_dir }}/templates"
+    stack_data_dir: "{{ glusterfs_mount_point }}/docker-data/{{ stack_name }}"
+    data_dirs: []
+
+  pre_tasks:
+
+    - name: Validate stack_name is set
+      ansible.builtin.fail:
+        msg: "stack_name must be set: ansible-playbook deploy-stack.yml -e stack_name=<n>"
+      when: stack_name is not defined or stack_name | trim == ""
+
+    - name: Validate stack directory exists
+      ansible.builtin.stat:
+        path: "{{ stack_dir }}"
+      register: stack_dir_stat
+      delegate_to: localhost
+      become: false
+
+    - name: Fail if stack directory is missing
+      ansible.builtin.fail:
+        msg: "Stack directory not found: {{ stack_dir }}"
+      when: not stack_dir_stat.stat.exists
+
+    - name: Validate stack template exists
+      ansible.builtin.stat:
+        path: "{{ stack_template }}"
+      register: stack_template_stat
+      delegate_to: localhost
+      become: false
+
+    - name: Fail if stack template is missing
+      ansible.builtin.fail:
+        msg: "Stack template not found: {{ stack_template }}"
+      when: not stack_template_stat.stat.exists
+
+    - name: Load stack-specific variables (if vars.yml exists)
+      ansible.builtin.include_vars:
+        file: "{{ stack_vars_file }}"
+      when: stack_vars_file | realpath is file
+
+    - name: Verify GlusterFS is mounted
+      ansible.builtin.command:
+        cmd: "mountpoint -q {{ glusterfs_mount_point }}"
+      changed_when: false
+
+    - name: Verify Loki S3 endpoint is reachable (monitoring stack only)
+      ansible.builtin.uri:
+        url: "http://{{ loki_s3_endpoint }}/"
+        method: GET
+        status_code: [200, 403, 404]
+        timeout: 5
+      when:
+        - stack_name == 'monitoring'
+        - loki_s3_endpoint is defined
+      register: s3_probe
+      failed_when: false
+      delegate_to: localhost
+      become: false
+
+    - name: Fail with helpful message if S3 is unreachable
+      ansible.builtin.fail:
+        msg: >
+          Cannot reach Garage S3 at http://{{ loki_s3_endpoint }}
+          Check loki_s3_port in vars.yml — try curling ports 30187-30190 on {{ loki_s3_host }}
+          and use whichever returns XML.
+      when:
+        - stack_name == 'monitoring'
+        - loki_s3_endpoint is defined
+        - s3_probe is defined
+        - s3_probe.status is not defined or s3_probe.status == -1
+
+  tasks:
+
+    - name: Ensure stack data directory exists on GlusterFS
+      ansible.builtin.file:
+        path: "{{ stack_data_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Ensure stack data subdirectories exist on GlusterFS
+      ansible.builtin.file:
+        path: "{{ stack_data_dir }}/{{ item.path | default(item) }}"
+        state: directory
+        owner: "{{ item.owner | default('root') }}"
+        group: "{{ item.group | default('root') }}"
+        mode: "{{ item.mode | default('0755') }}"
+      loop: "{{ data_dirs }}"
+
+    # ── Static config files ─────────────────────────────────────────────────────
+
+    - name: Find static config files (config/)
+      ansible.builtin.find:
+        paths: "{{ stack_config_dir }}"
+        recurse: true
+        file_type: file
+      register: stack_config_files
+      delegate_to: localhost
+      become: false
+      when: stack_config_dir | realpath is directory
+      ignore_errors: true
+
+    - name: Copy static config files to GlusterFS
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "{{ stack_data_dir }}/{{ item.path | relpath(stack_config_dir) }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ stack_config_files.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    # ── Ansible-rendered template config files ──────────────────────────────────
+
+    - name: Find Ansible template config files (templates/*.j2)
+      ansible.builtin.find:
+        paths: "{{ stack_templates_dir }}"
+        recurse: true
+        file_type: file
+        patterns: "*.j2"
+      register: stack_rendered_files
+      delegate_to: localhost
+      become: false
+      when: stack_templates_dir | realpath is directory
+      ignore_errors: true
+
+    - name: Render Ansible template config files to GlusterFS
+      ansible.builtin.template:
+        src: "{{ item.path }}"
+        dest: "{{ stack_data_dir }}/{{ item.path | relpath(stack_templates_dir) | regex_replace('\\.j2$', '') }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ stack_rendered_files.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    # ── Stack deployment ────────────────────────────────────────────────────────
+
+    - name: Render stack Compose template
+      ansible.builtin.template:
+        src: "{{ stack_template }}"
+        dest: "/tmp/{{ stack_name }}-stack.yml"
+        mode: "0600"
+
+    - name: Remove existing stack
+      ansible.builtin.command:
+        cmd: "docker stack rm {{ stack_name }} || true"
+      changed_when: false
+
+    - name: Wait for stack removal
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: Remove stale stack volumes
+      ansible.builtin.shell:
+        cmd: "docker volume ls -q | grep '^{{ stack_name }}_' | xargs -r docker volume rm 2>/dev/null || true"
+      changed_when: false
+
+    - name: Deploy stack
+      ansible.builtin.command:
+        cmd: "docker stack deploy -c /tmp/{{ stack_name }}-stack.yml --with-registry-auth {{ stack_name }}"
+      register: stack_deploy_result
+      changed_when: false
+
+    - name: Cleanup temp stack file
+      ansible.builtin.file:
+        path: "/tmp/{{ stack_name }}-stack.yml"
+        state: absent
+
+    - name: Show deployment result
+      ansible.builtin.debug:
+        msg: "Stack '{{ stack_name }}' deployed"
+
+    - name: Show stack task status
+      ansible.builtin.command:
+        cmd: "docker stack ps {{ stack_name }}"
+      changed_when: false
+      register: stack_ps
+
+    - name: Print stack task status
+      ansible.builtin.debug:
+        var: stack_ps.stdout_lines
