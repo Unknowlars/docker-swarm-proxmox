@@ -5,8 +5,8 @@
 glance_image: "glanceapp/glance:latest"
 glance_port: 8080
 glance_tz: "Europe/Copenhagen"
-glance_beszel_url: "http://192.168.0.238:8090"
-glance_dns: "192.168.0.117"
+glance_beszel_url: ""
+glance_dns: ""
 
 # Subdirectories to create under docker-data/glance/ on GlusterFS.
 # These must match the volume mount devices in stack.yml.j2.

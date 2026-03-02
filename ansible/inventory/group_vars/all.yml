@@ -26,14 +26,14 @@ swarm_overlay_network_attachable: true
 swarm_overlay_network_encrypted: true
 swarm_overlay_network_subnet: ""
 
-nfs_server: "192.168.0.238"
-nfs_export_path: "/mnt/new_ssd/swarm"
+nfs_server: ""
+nfs_export_path: "/mnt"
 nfs_mount_point: "/mnt/swarm-shared"
 nfs_mount_options: "defaults,_netdev,nfsvers=4,hard,timeo=600,retrans=2"
 
 # ── NFS (kept for reference / legacy) ─────────────────────────────────────────
-# nfs_server: "192.168.0.238"
-# nfs_export_path: "/mnt/new_ssd/swarm"
+# nfs_server: ""
+# nfs_export_path: ""
 # nfs_mount_point: "/mnt/swarm-shared"
 # nfs_mount_options: "defaults,_netdev,nfsvers=4,hard,timeo=600,retrans=2"
 

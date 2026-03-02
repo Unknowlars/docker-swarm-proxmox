@@ -10,7 +10,7 @@
 #   make deploy-stack STACK=monitoring
 
 # ── Garage S3 (TrueNAS) ────────────────────────────────────────────────────────
-loki_s3_host: "192.168.0.238"
+loki_s3_host: ""
 loki_s3_port: "30188"
 loki_s3_endpoint: "{{ loki_s3_host }}:{{ loki_s3_port }}"
 loki_s3_region: "garage"
