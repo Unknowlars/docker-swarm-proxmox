@@ -235,7 +235,6 @@ make configure-alloy
 
 All configurable in `ansible/inventory/group_vars/all.yml`.
 
-## Day-2 changes
 
 Edit `terraform/terraform.tfvars`, then:
 
